@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { storagePathFromFileUrl } from "@/lib/storage-path";
 import React from "react";
 import path from "path";
 import fs from "fs";
@@ -725,7 +726,7 @@ export async function GET(_request: NextRequest, { params }: RouteParams) {
   for (const file of campaignFiles) {
     const { data: signedUrlData } = await supabaseAdmin.storage
       .from("campaign-documents")
-      .createSignedUrl(file.file_url, 300); // 5 min — enough for server-side download
+      .createSignedUrl(storagePathFromFileUrl(file.file_url, "campaign-documents"), 300); // 5 min — enough for server-side download
 
     if (!signedUrlData?.signedUrl) continue;
 

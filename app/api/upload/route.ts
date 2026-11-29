@@ -9,6 +9,7 @@ import {
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
+import { storagePathFromFileUrl } from "@/lib/storage-path";
 import type { CampaignStatus } from "@/types/database";
 
 const ALLOWED_TYPES = ["application/pdf", "image/jpeg", "image/jpg", "image/png"];
@@ -243,7 +244,7 @@ export async function DELETE(request: NextRequest) {
 
   await adminClient.storage
     .from("campaign-documents")
-    .remove([fileRecord.file_url]);
+    .remove([storagePathFromFileUrl(fileRecord.file_url, "campaign-documents")]);
 
   await supabase.from("campaign_files").delete().eq("id", fileId);
 
@@ -293,7 +294,7 @@ export async function GET(request: NextRequest) {
   const adminClient = createAdminClient();
   const { data: signedUrl, error } = await adminClient.storage
     .from("campaign-documents")
-    .createSignedUrl(fileRecord.file_url, 60 * 5); // 5 minutes
+    .createSignedUrl(storagePathFromFileUrl(fileRecord.file_url, "campaign-documents"), 60 * 5); // 5 minutes
 
   if (error || !signedUrl) {
     return NextResponse.json({ error: "Gagal membuat signed URL" }, { status: 500 });
