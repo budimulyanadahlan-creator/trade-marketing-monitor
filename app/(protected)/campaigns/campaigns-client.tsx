@@ -24,7 +24,8 @@ import { Plus, ExternalLink, Pencil, CheckSquare, Download, Trash2, CheckCircle2
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
 import { filterBySearch } from "@/lib/search";
-import { getStatusConfig } from "@/lib/campaign-status";
+import { getStatusConfig, statusConfig } from "@/lib/campaign-status";
+import { Select } from "@/components/ui/select";
 import { BudgetProgress } from "@/components/budget-progress";
 import { CampaignFormModal } from "./campaign-form-modal";
 import { createDistributorReceiptAction, deleteCampaignAdminAction, getCampaignSkpFilesAction } from "@/app/actions/campaigns";
@@ -125,6 +126,7 @@ export function CampaignsClient({
   const [editingCampaignFiles, setEditingCampaignFiles] = useState<CampaignFileRow[]>([]);
   const [onlyChecklistReady, setOnlyChecklistReady] = useState(false);
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<CampaignStatus | "">("");
 
   const [checklistCampaign, setChecklistCampaign] = useState<CampaignWithJoins | null>(null);
   const [checklistNotes, setChecklistNotes] = useState("");
@@ -174,7 +176,20 @@ export function CampaignsClient({
     canSeeChecklistReadiness && onlyChecklistReady
       ? campaigns.filter((c) => c.status === "approved" && isChecklistReady(c.id))
       : campaigns;
-  const visibleCampaigns = filterBySearch(checklistFilteredCampaigns, query, (c) => [
+  // Filter status (masukan tim Sales): pilihan hanya status yang ada di
+  // daftar, berurutan sesuai alur status, dengan jumlah SKP-nya.
+  const statusCounts = new Map<CampaignStatus, number>();
+  for (const c of checklistFilteredCampaigns) {
+    const s = c.status as CampaignStatus;
+    statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1);
+  }
+  const statusOptions = (Object.keys(statusConfig) as CampaignStatus[]).filter((s) =>
+    statusCounts.has(s)
+  );
+  const statusFilteredCampaigns = statusFilter
+    ? checklistFilteredCampaigns.filter((c) => c.status === statusFilter)
+    : checklistFilteredCampaigns;
+  const visibleCampaigns = filterBySearch(statusFilteredCampaigns, query, (c) => [
     c.skp_number,
     c.name,
     c.brand?.name,
@@ -265,6 +280,22 @@ export function CampaignsClient({
             placeholder="Cari no. SKP, nama, brand, status..."
             className="w-72"
           />
+          <Select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as CampaignStatus | "")}
+            className="w-52"
+            aria-label="Filter status"
+          >
+            <option value="">Semua status</option>
+            {statusFilter && !statusCounts.has(statusFilter) && (
+              <option value={statusFilter}>{getStatusConfig(statusFilter).label} (0)</option>
+            )}
+            {statusOptions.map((s) => (
+              <option key={s} value={s}>
+                {getStatusConfig(s).label} ({statusCounts.get(s)})
+              </option>
+            ))}
+          </Select>
           {canSeeChecklistReadiness && (
             <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer select-none">
               <input
