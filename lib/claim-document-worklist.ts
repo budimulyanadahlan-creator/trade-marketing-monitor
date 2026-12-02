@@ -134,3 +134,45 @@ export const SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS: Record<
   2: "Klaim sudah diajukan",
   3: "Belum diunggah",
 };
+
+/**
+ * Pengunggah khusus yang DITUNGGU begitu sebuah klaim diajukan: ID akun →
+ * jenis dokumen wajib yang ia pegang pada SKP ini dan belum ada filenya.
+ * Dipakai untuk email dan pop-up "Klaim Diajukan" ke pengunggah khusus.
+ * SKP induk nasional tidak pernah menghasilkan apa pun.
+ */
+export function specialUploadersAwaitedOnSubmit(input: {
+  campaign: WorklistCampaign;
+  appointedByDocType: Map<string, AppointedUploader[]>;
+  requirements: { promotion_category_id: string; document_type_id: string }[];
+  files: { campaign_id: string; document_type_id: string | null }[];
+}): Map<string, string[]> {
+  const { campaign } = input;
+  const result = new Map<string, string[]>();
+  if (campaign.is_national || !campaign.promotion_category_id) return result;
+
+  const withFile = new Set(
+    input.files
+      .filter((f) => f.campaign_id === campaign.id && f.document_type_id)
+      .map((f) => f.document_type_id as string)
+  );
+  const required = new Set(
+    input.requirements
+      .filter((r) => r.promotion_category_id === campaign.promotion_category_id)
+      .map((r) => r.document_type_id)
+  );
+
+  for (const docTypeId of required) {
+    if (withFile.has(docTypeId)) continue;
+    const effective = effectiveSpecialUploaderIds(
+      campaign,
+      input.appointedByDocType.get(docTypeId) ?? []
+    );
+    for (const userId of effective) {
+      const list = result.get(userId) ?? [];
+      list.push(docTypeId);
+      result.set(userId, list);
+    }
+  }
+  return result;
+}

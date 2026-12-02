@@ -3,7 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
-import { sendClaimSubmittedEmail, sendMarkedAsPaidEmail, sendClaimApprovedEmail } from "@/lib/email";
+import {
+  sendClaimSubmittedEmail,
+  sendMarkedAsPaidEmail,
+  sendClaimApprovedEmail,
+  sendSpecialUploaderClaimSubmittedEmail,
+} from "@/lib/email";
+import { fetchSpecialUploadersAwaitedOnSubmit } from "@/lib/claim-document-uploaders-data";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import {
   ensureClaimItemVerifications,
@@ -307,6 +313,21 @@ export async function submitKlaimAction(
       console.error("[submitKlaimAction] Notification error:", notifyErr);
     }
 
+    // Pengunggah khusus (mis. Meriana untuk Surat Pengantar Klaim) diberi
+    // tahu bila dokumen yang ia pegang belum ada di SKP ini. Saklarnya
+    // terpisah: CLAIM_UPLOADER_EMAIL_ENABLED.
+    try {
+      await notifySpecialUploadersClaimSubmitted({
+        campaignId,
+        campaignName: campaign.name,
+        claimAmount: parsed.data.claimAmount,
+        submittedAt,
+        submitterId: userId,
+      });
+    } catch (notifyErr) {
+      console.error("[submitKlaimAction] Special uploader notification error:", notifyErr);
+    }
+
     return { success: true };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
@@ -497,6 +518,48 @@ export async function updateClaimAmountAction(
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }
+}
+
+async function notifySpecialUploadersClaimSubmitted(opts: {
+  campaignId: string;
+  campaignName: string;
+  claimAmount: number;
+  submittedAt: string;
+  submitterId: string;
+}) {
+  if (process.env.CLAIM_UPLOADER_EMAIL_ENABLED !== "true") return;
+
+  const adminClient = createAdminClient();
+  const awaited = await fetchSpecialUploadersAwaitedOnSubmit(adminClient, opts.campaignId);
+  // Pengunggah khusus yang mengajukan klaimnya sendiri tidak perlu diberi tahu.
+  awaited.delete(opts.submitterId);
+  if (awaited.size === 0) return;
+
+  const ids = [...awaited.keys()];
+  const [{ data: profiles }, { data: submitter }, { data: authData }] = await Promise.all([
+    adminClient.from("users").select("id, full_name").in("id", ids),
+    adminClient.from("users").select("full_name").eq("id", opts.submitterId).maybeSingle(),
+    adminClient.auth.admin.listUsers({ perPage: 1000 }),
+  ]);
+  const nameById = new Map((profiles ?? []).map((p) => [p.id, p.full_name]));
+
+  const to = (authData?.users ?? [])
+    .filter((u) => awaited.has(u.id) && u.email)
+    .map((u) => ({
+      email: u.email!,
+      name: nameById.get(u.id) ?? u.email!,
+      documentNames: awaited.get(u.id)!,
+    }));
+  if (to.length === 0) return;
+
+  await sendSpecialUploaderClaimSubmittedEmail({
+    to,
+    campaignId: opts.campaignId,
+    campaignName: opts.campaignName,
+    claimAmount: opts.claimAmount,
+    submittedAt: opts.submittedAt,
+    submitterName: submitter?.full_name ?? null,
+  });
 }
 
 async function notifyClaimSubmitted(opts: {

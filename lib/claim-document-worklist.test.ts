@@ -4,6 +4,7 @@ import {
   sortBySpecialUploaderWorklist,
   specialUploaderWorklistLabel,
   specialUploaderWorklistPriority,
+  specialUploadersAwaitedOnSubmit,
   type WorklistCampaign,
 } from "./claim-document-worklist";
 import type { AppointedUploader } from "./claim-document-uploaders";
@@ -192,5 +193,65 @@ describe("specialUploaderWorklistLabel", () => {
       "Menunggu Surat Pengantar Klaim"
     );
     expect(specialUploaderWorklistLabel(["A", "B"])).toBe("Menunggu dokumen saya");
+  });
+});
+
+describe("specialUploadersAwaitedOnSubmit", () => {
+  const submitted = campaign({ status: "claim_submitted" });
+  function awaited(overrides: Partial<Parameters<typeof specialUploadersAwaitedOnSubmit>[0]> = {}) {
+    return specialUploadersAwaitedOnSubmit({
+      campaign: submitted,
+      appointedByDocType: appointed,
+      requirements,
+      files: [],
+      ...overrides,
+    });
+  }
+
+  it("menunggu pengunggah khusus bila dokumen wajibnya belum ada file", () => {
+    expect([...awaited()]).toEqual([["meriana", [SURAT]]]);
+  });
+
+  it("tidak menunggu bila file sudah ada", () => {
+    expect(awaited({ files: [{ campaign_id: "c-1", document_type_id: SURAT }] }).size).toBe(0);
+  });
+
+  it("mengabaikan file milik SKP lain", () => {
+    expect(awaited({ files: [{ campaign_id: "c-2", document_type_id: SURAT }] }).size).toBe(1);
+  });
+
+  it("tidak menunggu bila dokumen tidak wajib untuk kategori SKP", () => {
+    expect(awaited({ requirements: [{ promotion_category_id: "cat-x", document_type_id: SURAT }] }).size).toBe(0);
+  });
+
+  it("menjangkau SKP anak perusahaan", () => {
+    const child = campaign({ status: "claim_submitted", distributor_id: MMS, distributor_parent_id: EDM });
+    expect(awaited({ campaign: child }).get("meriana")).toEqual([SURAT]);
+  });
+
+  it("tidak menjangkau perusahaan lain", () => {
+    expect(awaited({ campaign: campaign({ distributor_id: OTHER }) }).size).toBe(0);
+  });
+
+  it("mengabaikan pengunggah khusus nonaktif", () => {
+    expect(awaited({ appointedByDocType: new Map([[SURAT, [uploader({ is_active: false })]]]) }).size).toBe(0);
+  });
+
+  it("SKP induk nasional tidak pernah menunggu", () => {
+    expect(awaited({ campaign: campaign({ is_national: true }) }).size).toBe(0);
+  });
+
+  it("mengumpulkan beberapa jenis dokumen per akun", () => {
+    const result = awaited({
+      appointedByDocType: new Map([
+        [SURAT, [uploader()]],
+        [FAKTUR, [uploader()]],
+      ]),
+      requirements: [
+        { promotion_category_id: CAT, document_type_id: SURAT },
+        { promotion_category_id: CAT, document_type_id: FAKTUR },
+      ],
+    });
+    expect(result.get("meriana")?.sort()).toEqual([FAKTUR, SURAT].sort());
   });
 });

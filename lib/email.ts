@@ -974,3 +974,142 @@ function buildSkpSubmittedHtml(opts: {
 </body>
 </html>`;
 }
+
+// ============================================================
+// Klaim diajukan → pengunggah khusus (mis. Surat Pengantar Klaim oleh Pusat)
+//
+// Saklar sendiri, TERPISAH dari SKP_EMAIL_ENABLED, agar email ini bisa
+// dinyalakan tanpa menyalakan semua email SKP/klaim lain.
+// ============================================================
+
+export interface SpecialUploaderClaimSubmittedEmailOptions {
+  to: { email: string; name: string; documentNames: string[] }[];
+  campaignName: string;
+  campaignId: string;
+  claimAmount: number;
+  submittedAt: string;
+  submitterName: string | null;
+}
+
+export async function sendSpecialUploaderClaimSubmittedEmail(
+  opts: SpecialUploaderClaimSubmittedEmailOptions
+) {
+  if (process.env.CLAIM_UPLOADER_EMAIL_ENABLED !== "true") {
+    if (process.env.NODE_ENV === "development") {
+      console.warn(
+        "[Email] CLAIM_UPLOADER_EMAIL_ENABLED is not \"true\" — skipping special uploader email"
+      );
+    }
+    return;
+  }
+
+  if (!process.env.RESEND_API_KEY) {
+    if (process.env.NODE_ENV === "development") {
+      console.warn("[Email] RESEND_API_KEY not set — skipping email notification");
+    }
+    return;
+  }
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+  const dateFormatted = new Date(opts.submittedAt).toLocaleString("id-ID", {
+    dateStyle: "long",
+    timeStyle: "short",
+    timeZone: "Asia/Jakarta",
+  });
+  const amountFormatted = formatIDR(opts.claimAmount);
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name, documentNames }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[${documentNames.length === 1 ? documentNames[0] : "Dokumen Klaim"} Ditunggu] ${opts.campaignName}`,
+        html: buildSpecialUploaderClaimSubmittedHtml({
+          recipientName: name,
+          documentNames,
+          campaignName: opts.campaignName,
+          campaignUrl,
+          dateFormatted,
+          amountFormatted,
+          submitterName: opts.submitterName,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some special uploader emails failed to send:", failed);
+  }
+}
+
+function escapeHtml(s: string) {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildSpecialUploaderClaimSubmittedHtml(opts: {
+  recipientName: string;
+  documentNames: string[];
+  campaignName: string;
+  campaignUrl: string;
+  dateFormatted: string;
+  amountFormatted: string;
+  submitterName: string | null;
+}) {
+  const docs = opts.documentNames.map(escapeHtml).join(", ");
+  const row = (label: string, value: string, last = false) => `
+                <tr>
+                  <td style="padding:12px 16px;background:#f9fafb;${last ? "" : "border-bottom:1px solid #e5e7eb;"}font-weight:600;color:#374151;width:40%;font-size:14px;">${label}</td>
+                  <td style="padding:12px 16px;${last ? "" : "border-bottom:1px solid #e5e7eb;"}color:#111827;font-size:14px;">${value}</td>
+                </tr>`;
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Klaim Diajukan — ${docs} Ditunggu</title>
+</head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.08);">
+          <tr>
+            <td style="background:#1e3a8a;padding:28px 36px;">
+              <p style="margin:0;color:#93c5fd;font-size:12px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Trade Marketing Monitor</p>
+              <h1 style="margin:8px 0 0;color:#ffffff;font-size:22px;font-weight:700;">Klaim Diajukan — ${docs} Ditunggu</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 36px;">
+              <p style="margin:0 0 16px;color:#374151;font-size:15px;">Halo, <strong>${escapeHtml(opts.recipientName)}</strong>,</p>
+              <p style="margin:0 0 24px;color:#374151;font-size:15px;">Klaim untuk SKP berikut baru saja diajukan. <strong>${docs}</strong> belum diunggah dan menunggu dari Anda.</p>
+
+              <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;margin-bottom:28px;">${row("Nama SKP", escapeHtml(opts.campaignName))}${row("Nominal Klaim", opts.amountFormatted)}${opts.submitterName ? row("Diajukan oleh", escapeHtml(opts.submitterName)) : ""}${row("Tanggal Diajukan", opts.dateFormatted, true)}
+              </table>
+
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td align="center">
+                    <a href="${opts.campaignUrl}" style="display:inline-block;background:#1e3a8a;color:#ffffff;padding:13px 32px;border-radius:7px;text-decoration:none;font-weight:700;font-size:15px;">Buka SKP &amp; Unggah Dokumen</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 36px;border-top:1px solid #e5e7eb;background:#f9fafb;">
+              <p style="margin:0;color:#9ca3af;font-size:12px;">Email ini dikirim otomatis oleh sistem Trade Marketing Monitor. Mohon tidak membalas email ini.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}

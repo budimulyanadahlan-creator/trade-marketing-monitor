@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { formatIDR } from "@/lib/utils";
 import { isPaidToastRecipient } from "@/lib/national-skp";
+import { getMyAwaitedClaimDocumentsAction } from "@/app/actions/special-uploader-notice";
 import type { UserRole } from "@/types/database";
 
 // Statuses that represent intermediate approval levels (awaiting next approver)
@@ -46,6 +47,7 @@ type CampaignPayload = {
   claim_amount: number | null;
   parent_campaign_id: string | null;
   claim_owner_id: string | null;
+  claim_submitted_by: string | null;
 };
 
 export function RealtimeNotifications({
@@ -159,6 +161,31 @@ export function RealtimeNotifications({
                     },
                   },
                 });
+              }
+
+              // Pengunggah khusus (mis. Surat Pengantar Klaim oleh Pusat): beri tahu
+              // bila klaim diajukan dan dokumen yang ia pegang belum ada. Server
+              // yang memutuskan — akun distributor lain mendapat daftar kosong.
+              if (
+                role === "distributor" &&
+                campaign.status === "claim_submitted" &&
+                campaign.claim_submitted_by !== userId
+              ) {
+                getMyAwaitedClaimDocumentsAction(campaign.id)
+                  .then((docNames) => {
+                    if (docNames.length === 0) return;
+                    toast.warning(`Klaim diajukan — ${docNames.join(", ")} ditunggu`, {
+                      description: campaign.name,
+                      action: {
+                        label: "Unggah",
+                        onClick: () => {
+                          window.location.href = `/campaigns/${campaign.id}`;
+                        },
+                      },
+                      duration: 15000,
+                    });
+                  })
+                  .catch(() => {});
               }
 
               // Notify the related distributor when their claim is marked as paid.
