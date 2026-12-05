@@ -444,6 +444,7 @@ export default async function CampaignsPage({
       worklistPriorityByCampaignId={worklistPriorityByCampaignId}
       noDistributorOnly={noDistributorOnly}
       userRole={profile?.role ?? "user"}
+      currentUserId={user.id}
       departments={departments ?? []}
       brands={brands ?? []}
       regions={regions ?? []}

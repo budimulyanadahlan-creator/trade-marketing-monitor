@@ -71,7 +71,10 @@ export async function POST(request: NextRequest) {
 
   if (!campaign) {
     return NextResponse.json(
-      { error: "Campaign tidak ditemukan atau bukan milik Anda." },
+      {
+        error:
+          "SKP ini dibuat oleh akun lain, jadi hanya pembuatnya yang bisa mengunggah dokumen SKP.",
+      },
       { status: 403 }
     );
   }

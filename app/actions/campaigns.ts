@@ -21,6 +21,9 @@ import {
 // default 0 kalau kosong.
 const MIN_SUBMIT_BUDGET = 10_000;
 
+const NOT_OWNER_ERROR =
+  "SKP ini dibuat oleh akun lain, jadi hanya pembuatnya yang bisa mengedit atau mengajukannya.";
+
 async function requireActiveUser() {
   const supabase = await createClient();
   const {
@@ -145,12 +148,14 @@ export async function saveDraftCampaignAction(
     };
 
     if (id) {
-      const { error } = await supabase
+      const { data: updated, error } = await supabase
         .from("campaigns")
         .update(payload)
         .eq("id", id)
-        .eq("created_by", userId);
+        .eq("created_by", userId)
+        .select("id");
       if (error) return { error: error.message };
+      if (!updated?.length) return { error: NOT_OWNER_ERROR };
       revalidatePath("/campaigns");
       return { campaignId: id };
     } else {
@@ -211,6 +216,16 @@ export async function submitCampaignAction(
     }
 
     const { id, ...fields } = parsed.data;
+
+    // Hanya pembuat SKP yang boleh mengajukan; cek di awal agar tidak
+    // "berhasil" diam-diam (update 0 baris) dan tidak mengirim notifikasi.
+    const { data: owned } = await supabase
+      .from("campaigns")
+      .select("id")
+      .eq("id", id)
+      .eq("created_by", userId)
+      .maybeSingle();
+    if (!owned) return { error: NOT_OWNER_ERROR };
 
     // Distributor wajib untuk SKP Sales / Trade Marketing (Fase 5 multi-user
     // distributor): tanpa distributor_id SKP tidak terlihat oleh distributor.

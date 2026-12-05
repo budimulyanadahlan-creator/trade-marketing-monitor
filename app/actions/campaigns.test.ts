@@ -33,6 +33,15 @@ function makeFileCountChain(count: number) {
   };
 }
 
+// Cek kepemilikan SKP (select → eq → eq → maybeSingle): SKP milik user-1.
+function makeOwnedChain() {
+  return {
+    select: vi.fn().mockReturnThis(),
+    eq: vi.fn().mockReturnThis(),
+    maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+  };
+}
+
 function setupMocks() {
   const mockClient = {
     auth: {
@@ -43,6 +52,7 @@ function setupMocks() {
         return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
       if (table === "departments") return makeQueryChain({ name: "Marketing" });
       if (table === "campaign_files") return makeFileCountChain(0);
+      if (table === "campaigns") return makeOwnedChain();
       return {};
     }),
   };
@@ -128,7 +138,9 @@ describe("submitCampaignAction — Distributor wajib untuk Sales/TM", () => {
         return chain;
       }),
       eq: vi.fn().mockImplementation(() => chain),
-      then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
+      select: vi.fn().mockImplementation(() => chain),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
       auth: {
@@ -205,7 +217,9 @@ function makeUpdateChain(captured: { payload?: unknown }) {
       return chain;
     }),
     eq: vi.fn().mockImplementation(() => chain),
-    then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
+    select: vi.fn().mockImplementation(() => chain),
+    maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+    then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
   };
   return chain;
 }
@@ -431,7 +445,9 @@ describe("form SKP — penanda Berlaku Nasional", () => {
         return campaigns;
       }),
       eq: vi.fn().mockImplementation(() => campaigns),
-      then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
+      select: vi.fn().mockImplementation(() => campaigns),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
       auth: {
@@ -547,5 +563,56 @@ describe("form SKP — penanda Berlaku Nasional", () => {
     );
     expect(result.error).toBe("Tanggal batas klaim tidak valid");
     expect(campaigns.update).not.toHaveBeenCalled();
+  });
+});
+
+// -------------------------------------------------------
+// Hanya pembuat SKP yang boleh menyimpan / mengajukan
+// -------------------------------------------------------
+
+describe("SKP milik akun lain", () => {
+  function setupNotOwner() {
+    const update = vi.fn();
+    const chain: Record<string, unknown> = {
+      select: vi.fn().mockImplementation(() => chain),
+      eq: vi.fn().mockImplementation(() => chain),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null }),
+      update: vi.fn().mockImplementation((p: unknown) => {
+        update(p);
+        return chain;
+      }),
+      // Filter created_by: 0 baris berubah, tanpa error.
+      then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
+    };
+    const mockClient = {
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "users")
+          return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
+        if (table === "campaigns") return chain;
+        return {};
+      }),
+    };
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
+    return { update };
+  }
+
+  it("simpan draft gagal dengan pesan jelas, bukan sukses diam-diam", async () => {
+    setupNotOwner();
+    const result = await saveDraftCampaignAction({
+      id: uuid,
+      name: "Draft rekan",
+      department_id: uuid,
+      brand_id: uuid,
+      region_id: uuid,
+    });
+    expect(result.error).toContain("hanya pembuatnya");
+  });
+
+  it("ajukan ditolak sebelum mengubah apa pun", async () => {
+    const { update } = setupNotOwner();
+    const result = await submitCampaignAction(baseSubmitData());
+    expect(result.error).toContain("hanya pembuatnya");
+    expect(update).not.toHaveBeenCalled();
   });
 });

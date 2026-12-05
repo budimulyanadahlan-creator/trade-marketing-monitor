@@ -95,6 +95,8 @@ interface Props {
   worklistOnly?: boolean;
   /** SKP yang menunggu dokumen dari akun ini → prioritas (1 = paling mendesak). */
   worklistPriorityByCampaignId?: Record<string, SpecialUploaderWorklistPriority>;
+  /** Id akun yang login: tombol Edit hanya untuk SKP buatannya sendiri. */
+  currentUserId: string;
 }
 
 export function CampaignsClient({
@@ -120,6 +122,7 @@ export function CampaignsClient({
   worklistLabel = null,
   worklistOnly = false,
   worklistPriorityByCampaignId = {},
+  currentUserId,
 }: Props) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CampaignWithJoins | null>(null);
@@ -603,7 +606,8 @@ export function CampaignsClient({
                             <Trash2 className="h-3 w-3" />
                           </Button>
                         )}
-                        {(campaign.status === "draft" || campaign.status === "rejected") && (
+                        {(campaign.status === "draft" || campaign.status === "rejected") &&
+                          campaign.created_by === currentUserId && (
                           <Button
                             variant="outline"
                             size="sm"

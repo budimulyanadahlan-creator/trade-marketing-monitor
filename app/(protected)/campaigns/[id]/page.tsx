@@ -717,8 +717,13 @@ export default async function CampaignDetailPage({ params }: Props) {
   }
 
   // Master data only needed if editable
+  // Hanya pembuat SKP yang bisa mengedit: simpan draft, ajukan, dan unggah
+  // dokumen SKP semuanya mensyaratkan created_by = user. Rekan satu region
+  // bisa MELIHAT draft/rejected milik orang lain lewat RLS, tapi tidak boleh
+  // diberi tombol Edit yang ujungnya gagal ("bukan milik Anda").
   const isEditable =
-    campaign.status === "draft" || campaign.status === "rejected";
+    (campaign.status === "draft" || campaign.status === "rejected") &&
+    campaign.created_by === user.id;
 
   const [
     { data: departments },
