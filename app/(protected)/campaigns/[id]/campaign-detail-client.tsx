@@ -2379,7 +2379,7 @@ function NationalChildClaimsSection({
             </thead>
             <tbody className="divide-y divide-white/8">
               {claims.map((claim) => {
-                const cfg = getStatusConfig(claim.status);
+                const cfg = getStatusConfig(claim.status, { isChildClaim: true });
                 const cancelled = claim.status === "cancelled";
                 return (
                   <tr key={claim.id} className={cancelled ? "text-slate-500" : "text-slate-300"}>
@@ -2550,7 +2550,9 @@ export function CampaignDetailClient({
 }: Props) {
   const router = useRouter();
   const [editOpen, setEditOpen] = useState(false);
-  const statusCfg = getStatusConfig(campaign.status);
+  const statusCfg = getStatusConfig(campaign.status, {
+    isChildClaim: !!campaign.parent_campaign_id,
+  });
 
   // SKP induk nasional: terlihat semua distributor, tidak menerima aktivitas
   // klaim apa pun (realisasi, checklist, dokumen klaim, tanda terima).
@@ -2935,7 +2937,7 @@ export function CampaignDetailClient({
           </p>
           <ul className="divide-y divide-white/8">
             {myChildClaims.map((claim) => {
-              const cfg = getStatusConfig(claim.status);
+              const cfg = getStatusConfig(claim.status, { isChildClaim: true });
               return (
                 <li
                   key={claim.id}

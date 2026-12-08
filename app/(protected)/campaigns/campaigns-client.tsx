@@ -204,7 +204,7 @@ export function CampaignsClient({
     c.parent_campaign_id ? "Klaim Nasional" : null,
     childClaimInfoByCampaignId[c.id]?.parentName,
     childClaimInfoByCampaignId[c.id]?.ownerName,
-    getStatusConfig(c.status).label,
+    getStatusConfig(c.status, { isChildClaim: !!c.parent_campaign_id }).label,
   ]);
 
   function canAdminDelete(status: CampaignStatus): boolean {
@@ -391,7 +391,9 @@ export function CampaignsClient({
           <TableBody>
             {visibleCampaigns.length > 0 ? (
               visibleCampaigns.map((campaign) => {
-                const statusCfg = getStatusConfig(campaign.status);
+                const statusCfg = getStatusConfig(campaign.status, {
+                  isChildClaim: !!campaign.parent_campaign_id,
+                });
                 const checklistStatus = checklistStatusByCampaignId[campaign.id];
                 const verificationProgress = claimVerificationProgressByCampaignId[campaign.id];
                 return (

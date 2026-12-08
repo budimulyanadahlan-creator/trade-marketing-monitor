@@ -160,6 +160,20 @@ export const statusConfig: Record<
   },
 };
 
-export function getStatusConfig(status: CampaignStatus) {
+/**
+ * Klaim turunan SKP Nasional lahir berstatus "approved", tapi bagi distributor
+ * artinya klaim masih draft (belum diajukan) — label "Disetujui" membuat
+ * mereka mengira klaimnya sudah terkirim.
+ */
+export const CHILD_CLAIM_DRAFT_STATUS_CONFIG = {
+  label: "Draft – Belum Diajukan",
+  className: "bg-slate-500/15 text-slate-300 border-slate-500/25",
+};
+
+export function getStatusConfig(
+  status: CampaignStatus,
+  opts?: { isChildClaim?: boolean }
+) {
+  if (opts?.isChildClaim && status === "approved") return CHILD_CLAIM_DRAFT_STATUS_CONFIG;
   return statusConfig[status] ?? statusConfig.draft;
 }

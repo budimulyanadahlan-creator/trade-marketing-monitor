@@ -458,7 +458,7 @@ export function RekapClient({
                     c.requested_budget > 0
                       ? (c.actual_spent / c.requested_budget) * 100
                       : 0;
-                  const statusCfg = getStatusConfig(c.status);
+                  const statusCfg = getStatusConfig(c.status, { isChildClaim: !!c.parent_campaign_id });
                   const isReceipted = receiptedSet.has(c.id);
                   // SKP nasional dan klaim turunannya tidak memakai tanda terima.
                   const noReceipt = !!c.is_national || !!c.parent_campaign_id;
