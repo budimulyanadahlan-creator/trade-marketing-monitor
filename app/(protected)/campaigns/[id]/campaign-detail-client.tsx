@@ -1650,11 +1650,12 @@ function MarkPaidDialog({
 // Realizations Section
 // ============================================================
 
-function RealizationsSection({
+export function RealizationsSection({
   campaign,
   realizations,
   canAddRealization,
   canSubmitKlaim,
+  submitKlaimAwaitingRealization = false,
   canCancelKlaim,
   canApproveClaim,
   approveClaimReady,
@@ -1667,6 +1668,13 @@ function RealizationsSection({
   realizations: RealizationWithCreator[];
   canAddRealization: boolean;
   canSubmitKlaim: boolean;
+  /**
+   * Distributor pemilik klaim melihat SKP berstatus Disetujui: Submit Klaim
+   * baru aktif setelah Finance mencatat realisasi (status Berjalan). Tombol
+   * tetap tampil (nonaktif) dengan keterangan, supaya tidak dikira terhalang
+   * dokumen yang belum lengkap.
+   */
+  submitKlaimAwaitingRealization?: boolean;
   canCancelKlaim: boolean;
   canApproveClaim: boolean;
   approveClaimReady: boolean;
@@ -1741,6 +1749,17 @@ function RealizationsSection({
               size="sm"
               variant="outline"
               onClick={() => setSubmitKlaimOpen(true)}
+            >
+              <Receipt className="h-4 w-4" />
+              Submit Klaim
+            </Button>
+          )}
+          {!canSubmitKlaim && submitKlaimAwaitingRealization && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled
+              title="Menunggu Finance mencatat realisasi"
             >
               <Receipt className="h-4 w-4" />
               Submit Klaim
@@ -1834,6 +1853,17 @@ function RealizationsSection({
           )}
         </div>
       </div>
+
+      {!canSubmitKlaim && submitKlaimAwaitingRealization && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+          <Clock className="h-4 w-4 text-amber-400 mt-0.5 flex-shrink-0" />
+          <p className="text-xs text-amber-300/90">
+            Menunggu Finance mencatat realisasi. Tombol Submit Klaim dan isian nominal
+            klaim aktif setelah realisasi dicatat (status Berjalan). Kelengkapan
+            dokumen, termasuk dokumen pajak, tidak menghalangi pengajuan.
+          </p>
+        </div>
+      )}
 
       {/* Progress bar */}
       {campaign.requested_budget > 0 && (
@@ -2677,6 +2707,16 @@ export function CampaignDetailClient({
     distributorCanAct &&
     campaign.status === "ongoing";
 
+  // Distributor yang boleh bertindak melihat Submit Klaim nonaktif selama
+  // SKP masih Disetujui (belum ada realisasi dari Finance). SKP induk
+  // nasional tidak menerima klaim langsung.
+  const submitKlaimAwaitingRealization =
+    userRole === "distributor" &&
+    distributorCanAct &&
+    !distributorReadOnly &&
+    !isNational &&
+    campaign.status === "approved";
+
   const canCancelKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
     distributorCanAct &&
@@ -2726,6 +2766,7 @@ export function CampaignDetailClient({
   const showRealizationsSection =
     canAddRealization ||
     canSubmitKlaim ||
+    submitKlaimAwaitingRealization ||
     canCancelKlaim ||
     canApproveClaim ||
     canMarkReadyToPay ||
@@ -3396,6 +3437,7 @@ export function CampaignDetailClient({
           realizations={realizations}
           canAddRealization={canAddRealization}
           canSubmitKlaim={canSubmitKlaim}
+          submitKlaimAwaitingRealization={submitKlaimAwaitingRealization}
           canCancelKlaim={canCancelKlaim}
           canApproveClaim={canApproveClaim}
           approveClaimReady={approveClaimReady}
