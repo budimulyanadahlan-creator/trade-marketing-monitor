@@ -20,6 +20,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { canEditCampaignDraft, type DraftEditActor } from "@/lib/campaign-edit-access";
 import { Plus, ExternalLink, Pencil, CheckSquare, Download, Trash2, CheckCircle2, AlertTriangle, X, Globe, FileClock } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
@@ -95,8 +96,8 @@ interface Props {
   worklistOnly?: boolean;
   /** SKP yang menunggu dokumen dari akun ini → prioritas (1 = paling mendesak). */
   worklistPriorityByCampaignId?: Record<string, SpecialUploaderWorklistPriority>;
-  /** Id akun yang login: tombol Edit hanya untuk SKP buatannya sendiri. */
-  currentUserId: string;
+  /** Akun yang login: tombol Edit untuk SKP buatannya atau rekan Sales satu region. */
+  draftEditActor: DraftEditActor;
 }
 
 export function CampaignsClient({
@@ -122,7 +123,7 @@ export function CampaignsClient({
   worklistLabel = null,
   worklistOnly = false,
   worklistPriorityByCampaignId = {},
-  currentUserId,
+  draftEditActor,
 }: Props) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CampaignWithJoins | null>(null);
@@ -608,8 +609,14 @@ export function CampaignsClient({
                             <Trash2 className="h-3 w-3" />
                           </Button>
                         )}
-                        {(campaign.status === "draft" || campaign.status === "rejected") &&
-                          campaign.created_by === currentUserId && (
+                        {canEditCampaignDraft(
+                          {
+                            status: campaign.status,
+                            created_by: campaign.created_by,
+                            region_id: campaign.region_id ?? null,
+                          },
+                          draftEditActor
+                        ) && (
                           <Button
                             variant="outline"
                             size="sm"

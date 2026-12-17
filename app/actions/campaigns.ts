@@ -13,6 +13,7 @@ import {
   nationalReceiptError,
   type NationalFormColumns,
 } from "@/lib/national-skp";
+import { canEditCampaignDraft, NOT_EDITOR_ERROR } from "@/lib/campaign-edit-access";
 
 // Budget SKP asli terkecil di sistem (per Agustus 2026) adalah ~Rp168.000 —
 // threshold ini jauh di bawahnya sehingga tidak menolak SKP sah manapun,
@@ -20,9 +21,6 @@ import {
 // sebelumnya lolos karena field ini cuma divalidasi min(0) dan diberi
 // default 0 kalau kosong.
 const MIN_SUBMIT_BUDGET = 10_000;
-
-const NOT_OWNER_ERROR =
-  "SKP ini dibuat oleh akun lain, jadi hanya pembuatnya yang bisa mengedit atau mengajukannya.";
 
 async function requireActiveUser() {
   const supabase = await createClient();
@@ -34,7 +32,7 @@ async function requireActiveUser() {
 
   const { data: profile } = await supabase
     .from("users")
-    .select("role, is_active, department_id, region_id")
+    .select("role, is_active, department_id, region_id, department:departments(name)")
     .eq("id", user.id)
     .single();
 
@@ -43,6 +41,33 @@ async function requireActiveUser() {
   }
 
   return { supabase, userId: user.id, profile };
+}
+
+type ActiveUser = Awaited<ReturnType<typeof requireActiveUser>>;
+
+/**
+ * Pembuat SKP atau akun Sales satu region boleh mengedit / mengajukan ulang
+ * SKP draft/ditolak (lib/campaign-edit-access). Dicek di awal agar tidak
+ * "berhasil" diam-diam (update 0 baris) dan tidak mengirim notifikasi.
+ * RLS campaigns_update (migrasi 086) menegakkan aturan yang sama.
+ */
+async function draftEditError(
+  { supabase, userId, profile }: ActiveUser,
+  campaignId: string
+): Promise<string | null> {
+  const { data: campaign } = await supabase
+    .from("campaigns")
+    .select("status, created_by, region_id")
+    .eq("id", campaignId)
+    .maybeSingle();
+  if (!campaign) return NOT_EDITOR_ERROR;
+  const dept = (profile as { department?: { name: string } | { name: string }[] | null }).department;
+  const departmentName = Array.isArray(dept) ? dept[0]?.name ?? null : dept?.name ?? null;
+  const ok = canEditCampaignDraft(
+    campaign as { status: string; created_by: string | null; region_id: string | null },
+    { id: userId, role: profile.role, region_id: profile.region_id, department_name: departmentName }
+  );
+  return ok ? null : NOT_EDITOR_ERROR;
 }
 
 /**
@@ -112,7 +137,8 @@ export async function saveDraftCampaignAction(
   data: z.infer<typeof draftSchema>
 ): Promise<SaveDraftResult> {
   try {
-    const { supabase, userId, profile } = await requireActiveUser();
+    const active = await requireActiveUser();
+    const { supabase, userId, profile } = active;
 
     const parsed = draftSchema.safeParse(data);
     if (!parsed.success) {
@@ -148,14 +174,15 @@ export async function saveDraftCampaignAction(
     };
 
     if (id) {
+      const editError = await draftEditError(active, id);
+      if (editError) return { error: editError };
       const { data: updated, error } = await supabase
         .from("campaigns")
         .update(payload)
         .eq("id", id)
-        .eq("created_by", userId)
         .select("id");
       if (error) return { error: error.message };
-      if (!updated?.length) return { error: NOT_OWNER_ERROR };
+      if (!updated?.length) return { error: NOT_EDITOR_ERROR };
       revalidatePath("/campaigns");
       return { campaignId: id };
     } else {
@@ -208,7 +235,8 @@ export async function submitCampaignAction(
   data: z.infer<typeof submitSchema>
 ): Promise<SubmitCampaignResult> {
   try {
-    const { supabase, userId, profile } = await requireActiveUser();
+    const active = await requireActiveUser();
+    const { supabase, userId, profile } = active;
 
     const parsed = submitSchema.safeParse(data);
     if (!parsed.success) {
@@ -217,15 +245,9 @@ export async function submitCampaignAction(
 
     const { id, ...fields } = parsed.data;
 
-    // Hanya pembuat SKP yang boleh mengajukan; cek di awal agar tidak
-    // "berhasil" diam-diam (update 0 baris) dan tidak mengirim notifikasi.
-    const { data: owned } = await supabase
-      .from("campaigns")
-      .select("id")
-      .eq("id", id)
-      .eq("created_by", userId)
-      .maybeSingle();
-    if (!owned) return { error: NOT_OWNER_ERROR };
+    // Pembuat SKP atau rekan Sales satu region (lihat draftEditError).
+    const editError = await draftEditError(active, id);
+    if (editError) return { error: editError };
 
     // Distributor wajib untuk SKP Sales / Trade Marketing (Fase 5 multi-user
     // distributor): tanpa distributor_id SKP tidak terlihat oleh distributor.
@@ -266,7 +288,7 @@ export async function submitCampaignAction(
       }
     }
 
-    const { error } = await supabase
+    const { data: submitted, error } = await supabase
       .from("campaigns")
       .update({
         name: fields.name,
@@ -291,9 +313,10 @@ export async function submitCampaignAction(
         ...national.columns,
       })
       .eq("id", id)
-      .eq("created_by", userId);
+      .select("id");
 
     if (error) return { error: error.message };
+    if (!submitted?.length) return { error: NOT_EDITOR_ERROR };
 
     await supabase.from("approval_history").insert({
       campaign_id: id,

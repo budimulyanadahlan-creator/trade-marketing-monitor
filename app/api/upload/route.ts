@@ -11,12 +11,55 @@ import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import { storagePathFromFileUrl } from "@/lib/storage-path";
 import type { CampaignStatus } from "@/types/database";
+import { canEditCampaignDraft, type DraftEditActor } from "@/lib/campaign-edit-access";
 
 const ALLOWED_TYPES = ["application/pdf", "image/jpeg", "image/jpg", "image/png"];
 // Mirrors EDITABLE_STATUSES in app/api/upload/claim-document/route.ts —
 // claim documents can't be removed once the claim they belong to is
 // submitted (locked until cancelled in Phase 3, or paid).
 const CLAIM_DOCUMENT_EDITABLE_STATUSES: CampaignStatus[] = ["approved", "ongoing"];
+
+type ServerClient = Awaited<ReturnType<typeof createClient>>;
+
+/** Profil akun untuk aturan edit SKP draft/ditolak (lib/campaign-edit-access). */
+async function loadDraftEditActor(supabase: ServerClient, userId: string): Promise<DraftEditActor> {
+  const { data } = await supabase
+    .from("users")
+    .select("role, region_id, department:departments(name)")
+    .eq("id", userId)
+    .single();
+  const row = data as
+    | { role: string; region_id: string | null; department: { name: string } | { name: string }[] | null }
+    | null;
+  const dept = row?.department;
+  return {
+    id: userId,
+    role: row?.role ?? "",
+    region_id: row?.region_id ?? null,
+    department_name: Array.isArray(dept) ? dept[0]?.name ?? null : dept?.name ?? null,
+  };
+}
+
+/**
+ * Rekan Sales satu region (atau pembuat) selama SKP draft/ditolak. Untuk
+ * unggah, pembuat tetap boleh di status apa pun seperti sebelumnya
+ * (creatorAnyStatus); hapus lampiran akun lain hanya selama draft/ditolak.
+ */
+async function canEditSkpAttachments(
+  supabase: ServerClient,
+  userId: string,
+  campaignId: string,
+  { creatorAnyStatus }: { creatorAnyStatus: boolean }
+): Promise<boolean> {
+  const { data: campaign } = await supabase
+    .from("campaigns")
+    .select("status, created_by, region_id")
+    .eq("id", campaignId)
+    .maybeSingle();
+  if (!campaign) return false;
+  if (creatorAnyStatus && campaign.created_by === userId) return true;
+  return canEditCampaignDraft(campaign, await loadDraftEditActor(supabase, userId));
+}
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient();
@@ -61,19 +104,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: `Ukuran file maksimal ${UPLOAD_MAX_LABEL}.` }, { status: 400 });
   }
 
-  // Verify the campaign belongs to this user
-  const { data: campaign } = await supabase
-    .from("campaigns")
-    .select("id")
-    .eq("id", campaignId)
-    .eq("created_by", user.id)
-    .single();
-
-  if (!campaign) {
+  // Pembuat SKP, atau rekan Sales satu region selama SKP draft/ditolak.
+  if (!(await canEditSkpAttachments(supabase, user.id, campaignId, { creatorAnyStatus: true }))) {
     return NextResponse.json(
       {
         error:
-          "SKP ini dibuat oleh akun lain, jadi hanya pembuatnya yang bisa mengunggah dokumen SKP.",
+          "SKP ini dibuat oleh akun lain di luar region Anda, jadi Anda tidak bisa mengunggah dokumen SKP.",
       },
       { status: 403 }
     );
@@ -241,7 +277,14 @@ export async function DELETE(request: NextRequest) {
         );
       }
     }
-  } else if (!isOwnFile) {
+  } else if (
+    !isOwnFile &&
+    !(await canEditSkpAttachments(supabase, user.id, fileRecord.campaign_id, {
+      creatorAnyStatus: false,
+    }))
+  ) {
+    // Lampiran SKP biasa: pengunggahnya, atau siapa pun yang boleh mengedit
+    // SKP itu (pembuat / rekan Sales satu region selama draft/ditolak).
     return NextResponse.json({ error: CLAIM_HOLDER_MESSAGES.notUploader }, { status: 403 });
   }
 

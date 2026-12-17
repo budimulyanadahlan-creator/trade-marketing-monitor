@@ -38,7 +38,7 @@ function makeOwnedChain() {
   return {
     select: vi.fn().mockReturnThis(),
     eq: vi.fn().mockReturnThis(),
-    maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+    maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
   };
 }
 
@@ -63,6 +63,8 @@ function setupMocks() {
 }
 
 const uuid = "11111111-1111-4111-8111-111111111111";
+// SKP draft milik user-1 (cek akses edit: status, created_by, region_id).
+const ownDraft = { id: uuid, status: "draft", created_by: "user-1", region_id: uuid };
 
 function baseSubmitData(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -139,7 +141,7 @@ describe("submitCampaignAction — Distributor wajib untuk Sales/TM", () => {
       }),
       eq: vi.fn().mockImplementation(() => chain),
       select: vi.fn().mockImplementation(() => chain),
-      maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+      maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
       then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
@@ -218,7 +220,7 @@ function makeUpdateChain(captured: { payload?: unknown }) {
     }),
     eq: vi.fn().mockImplementation(() => chain),
     select: vi.fn().mockImplementation(() => chain),
-    maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+    maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
     then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
   };
   return chain;
@@ -446,7 +448,7 @@ describe("form SKP — penanda Berlaku Nasional", () => {
       }),
       eq: vi.fn().mockImplementation(() => campaigns),
       select: vi.fn().mockImplementation(() => campaigns),
-      maybeSingle: vi.fn().mockResolvedValue({ data: { id: uuid } }),
+      maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
       then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
@@ -567,28 +569,32 @@ describe("form SKP — penanda Berlaku Nasional", () => {
 });
 
 // -------------------------------------------------------
-// Hanya pembuat SKP yang boleh menyimpan / mengajukan
+// Pembuat SKP atau rekan Sales satu region yang boleh menyimpan / mengajukan
 // -------------------------------------------------------
 
 describe("SKP milik akun lain", () => {
-  function setupNotOwner() {
+  function setupOtherCreator({
+    campaign = { id: uuid, status: "rejected", created_by: "ass-1", region_id: "region-ejb" } as
+      | Record<string, unknown>
+      | null,
+    actor = { role: "user", region_id: "region-ejb", department: { name: "Sales" } } as Record<string, unknown>,
+  } = {}) {
     const update = vi.fn();
     const chain: Record<string, unknown> = {
       select: vi.fn().mockImplementation(() => chain),
       eq: vi.fn().mockImplementation(() => chain),
-      maybeSingle: vi.fn().mockResolvedValue({ data: null }),
+      maybeSingle: vi.fn().mockResolvedValue({ data: campaign }),
       update: vi.fn().mockImplementation((p: unknown) => {
         update(p);
         return chain;
       }),
-      // Filter created_by: 0 baris berubah, tanpa error.
-      then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
+      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
       auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
       from: vi.fn().mockImplementation((table: string) => {
         if (table === "users")
-          return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
+          return makeQueryChain({ is_active: true, department_id: uuid, ...actor });
         if (table === "campaigns") return chain;
         return {};
       }),
@@ -597,22 +603,46 @@ describe("SKP milik akun lain", () => {
     return { update };
   }
 
-  it("simpan draft gagal dengan pesan jelas, bukan sukses diam-diam", async () => {
-    setupNotOwner();
-    const result = await saveDraftCampaignAction({
-      id: uuid,
-      name: "Draft rekan",
-      department_id: uuid,
-      brand_id: uuid,
-      region_id: uuid,
-    });
-    expect(result.error).toContain("hanya pembuatnya");
+  const draftInput = { id: uuid, name: "Draft rekan", department_id: uuid, brand_id: uuid, region_id: uuid };
+
+  it("rekan Sales satu region boleh menyimpan draft SKP ditolak buatan ASS", async () => {
+    const { update } = setupOtherCreator();
+    const result = await saveDraftCampaignAction(draftInput);
+    expect(result.error).toBeUndefined();
+    expect(update).toHaveBeenCalled();
   });
 
-  it("ajukan ditolak sebelum mengubah apa pun", async () => {
-    const { update } = setupNotOwner();
+  it("akun region lain: simpan draft gagal dengan pesan jelas, tanpa mengubah apa pun", async () => {
+    const { update } = setupOtherCreator({
+      actor: { role: "user", region_id: "region-lain", department: { name: "Sales" } },
+    });
+    const result = await saveDraftCampaignAction(draftInput);
+    expect(result.error).toContain("di luar region Anda");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("akun region lain: ajukan ditolak sebelum mengubah apa pun", async () => {
+    const { update } = setupOtherCreator({
+      actor: { role: "user", region_id: "region-lain", department: { name: "Sales" } },
+    });
     const result = await submitCampaignAction(baseSubmitData());
-    expect(result.error).toContain("hanya pembuatnya");
+    expect(result.error).toContain("di luar region Anda");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("SKP tidak terlihat (RLS) ditolak", async () => {
+    const { update } = setupOtherCreator({ campaign: null });
+    const result = await submitCampaignAction(baseSubmitData());
+    expect(result.error).toContain("di luar region Anda");
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("admin tidak bisa menyimpan draft milik orang lain lewat form", async () => {
+    const { update } = setupOtherCreator({
+      actor: { role: "admin", region_id: null, department: null },
+    });
+    const result = await saveDraftCampaignAction(draftInput);
+    expect(result.error).toBeDefined();
     expect(update).not.toHaveBeenCalled();
   });
 });

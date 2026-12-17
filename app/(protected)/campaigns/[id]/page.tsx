@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
+import { canEditCampaignDraft } from "@/lib/campaign-edit-access";
 import { computeAARemainingBudget } from "@/lib/campaign-status";
 import {
   distributorActionDenial,
@@ -201,7 +202,7 @@ export default async function CampaignDetailPage({ params }: Props) {
   ] = await Promise.all([
     supabase
       .from("users")
-      .select("role, distributor_id, distributor_scope, region_id")
+      .select("role, distributor_id, distributor_scope, region_id, department:departments(name)")
       .eq("id", user.id)
       .single(),
     supabase
@@ -717,13 +718,20 @@ export default async function CampaignDetailPage({ params }: Props) {
   }
 
   // Master data only needed if editable
-  // Hanya pembuat SKP yang bisa mengedit: simpan draft, ajukan, dan unggah
-  // dokumen SKP semuanya mensyaratkan created_by = user. Rekan satu region
-  // bisa MELIHAT draft/rejected milik orang lain lewat RLS, tapi tidak boleh
-  // diberi tombol Edit yang ujungnya gagal ("bukan milik Anda").
-  const isEditable =
-    (campaign.status === "draft" || campaign.status === "rejected") &&
-    campaign.created_by === user.id;
+  // Pembuat SKP atau rekan Sales satu region boleh mengedit draft/ditolak
+  // (lib/campaign-edit-access; ditegakkan juga di server action, /api/upload,
+  // dan RLS migrasi 086).
+  const profileDept = (userProfile as { department?: { name: string } | { name: string }[] | null } | null)
+    ?.department;
+  const isEditable = canEditCampaignDraft(
+    { status: campaign.status, created_by: campaign.created_by, region_id: campaign.region_id ?? null },
+    {
+      id: user.id,
+      role: userRole,
+      region_id: userProfile?.region_id ?? null,
+      department_name: Array.isArray(profileDept) ? profileDept[0]?.name ?? null : profileDept?.name ?? null,
+    }
+  );
 
   const [
     { data: departments },
