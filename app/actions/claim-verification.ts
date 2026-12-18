@@ -11,6 +11,7 @@ import {
   specialDocumentAcceptError,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { buildClaimRevisionNotification, insertNotifications } from "@/lib/notifications";
 import type { ClaimItemStatus } from "@/types/database";
 
 async function requireActiveUser() {
@@ -127,11 +128,12 @@ async function decideClaimItem(
       console.error("[decideClaimItem] claim_events insert error:", historyErr);
     }
 
-    // Best-effort: notify the distributor by email on Minta Revisi only
-    // (Phase 4 — Accept per item stays silent per the PRD).
+    // Best-effort: notify the distributor (lonceng + email) on Minta Revisi
+    // only (Phase 4 — Accept per item stays silent per the PRD).
     if (status === "revision_requested") {
       try {
         await notifyClaimRevisionRequested({
+          actorId: userId,
           campaignId,
           campaignName: campaign.name,
           skpNumber: joined.skp_number ?? null,
@@ -194,6 +196,7 @@ async function fetchEffectiveUploaderIds(
 }
 
 async function notifyClaimRevisionRequested(opts: {
+  actorId: string;
   campaignId: string;
   campaignName: string;
   skpNumber: string | null;
@@ -230,6 +233,25 @@ async function notifyClaimRevisionRequested(opts: {
     { specialUploaderIds }
   );
   if (recipients.length === 0) return;
+
+  // Alur Klaim via Pusat Fase 1: notifikasi lonceng ke penerima yang sama
+  // dengan email. Dua langkah ini saling lepas — gagal satu tidak
+  // membatalkan yang lain.
+  try {
+    await insertNotifications(admin, {
+      ...buildClaimRevisionNotification({
+        skpNumber: opts.skpNumber,
+        campaignName: opts.campaignName,
+        itemLabel: opts.itemLabel,
+        note: opts.note,
+      }),
+      recipientIds: recipients.map((r) => r.id),
+      campaignId: opts.campaignId,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[notifyClaimRevisionRequested] notifications insert error:", notifErr);
+  }
 
   await sendClaimRevisionRequestedEmail({
     to: recipients,

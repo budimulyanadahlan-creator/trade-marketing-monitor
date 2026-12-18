@@ -199,7 +199,7 @@ describe("sendClaimRevisionRequestedEmail", () => {
     process.env = {
       ...originalEnv,
       RESEND_API_KEY: "re_test_key",
-      SKP_EMAIL_ENABLED: "true",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
     };
   });
 
@@ -207,10 +207,17 @@ describe("sendClaimRevisionRequestedEmail", () => {
     process.env = originalEnv;
   });
 
-  it("does not send when SKP_EMAIL_ENABLED is not set", async () => {
-    delete process.env.SKP_EMAIL_ENABLED;
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
     await sendClaimRevisionRequestedEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim bila CLAIM_FLOW_EMAIL_ENABLED aktif walau SKP_EMAIL_ENABLED mati", async () => {
+    delete process.env.SKP_EMAIL_ENABLED;
+    await sendClaimRevisionRequestedEmail(opts);
+    expect(mockSend).toHaveBeenCalledTimes(1);
   });
 
   it("does not send when RESEND_API_KEY is not set", async () => {

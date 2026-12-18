@@ -1,0 +1,67 @@
+import { describe, it, expect, vi } from "vitest";
+import { buildClaimRevisionNotification, insertNotifications } from "./notifications";
+
+describe("buildClaimRevisionNotification", () => {
+  it("memuat No. SKP, nama item, dan catatan Finance", () => {
+    const n = buildClaimRevisionNotification({
+      skpNumber: "0012/WWI/12/2026",
+      campaignName: "Promo Natal",
+      itemLabel: "Faktur Pajak",
+      note: "File buram, unggah ulang",
+    });
+    expect(n.type).toBe("claim_revision_requested");
+    expect(n.title).toContain("Faktur Pajak");
+    expect(n.body).toContain("0012/WWI/12/2026");
+    expect(n.body).toContain("Promo Natal");
+    expect(n.body).toContain("File buram, unggah ulang");
+  });
+
+  it("tanpa No. SKP tetap menyebut nama SKP", () => {
+    const n = buildClaimRevisionNotification({
+      skpNumber: null,
+      campaignName: "Promo Natal",
+      itemLabel: "Nominal Klaim",
+      note: "Tidak sesuai",
+    });
+    expect(n.body.startsWith("Promo Natal")).toBe(true);
+    expect(n.body).not.toContain("null");
+  });
+});
+
+function makeAdmin(error: { message: string } | null = null) {
+  const insert = vi.fn().mockResolvedValue({ error });
+  const from = vi.fn().mockReturnValue({ insert });
+  return { admin: { from } as never, from, insert };
+}
+
+describe("insertNotifications", () => {
+  const content = { type: "claim_revision_requested", title: "T", body: "B" };
+
+  it("menyimpan satu baris per penerima tanpa duplikat", async () => {
+    const { admin, from, insert } = makeAdmin();
+    await insertNotifications(admin, {
+      recipientIds: ["u1", "u2", "u1"],
+      campaignId: "camp-1",
+      actorId: "fin-1",
+      ...content,
+    });
+    expect(from).toHaveBeenCalledWith("notifications");
+    expect(insert).toHaveBeenCalledWith([
+      { user_id: "u1", campaign_id: "camp-1", actor_id: "fin-1", type: "claim_revision_requested", title: "T", body: "B" },
+      { user_id: "u2", campaign_id: "camp-1", actor_id: "fin-1", type: "claim_revision_requested", title: "T", body: "B" },
+    ]);
+  });
+
+  it("tidak menulis apa pun bila penerima kosong", async () => {
+    const { admin, from } = makeAdmin();
+    await insertNotifications(admin, { recipientIds: [], campaignId: "c", actorId: null, ...content });
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it("melempar error database agar pemanggil bisa mencatatnya", async () => {
+    const { admin } = makeAdmin({ message: "boom" });
+    await expect(
+      insertNotifications(admin, { recipientIds: ["u1"], campaignId: "c", actorId: null, ...content })
+    ).rejects.toThrow("boom");
+  });
+});

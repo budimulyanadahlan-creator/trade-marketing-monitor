@@ -44,6 +44,7 @@ export function AppShell({
         <Header
           fullName={fullName}
           role={role}
+          userId={userId}
           notificationCount={notificationCount}
           onLogout={handleLogout}
         />

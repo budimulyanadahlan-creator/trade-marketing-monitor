@@ -11,6 +11,10 @@ vi.mock("@/lib/distributor-notification-recipients", () => ({
 vi.mock("@/lib/email", () => ({
   sendClaimRevisionRequestedEmail: vi.fn(),
 }));
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  insertNotifications: vi.fn(),
+}));
 vi.mock("@/lib/claim-document-uploaders-data", () => ({
   fetchAppointedUploadersByDocType: vi.fn(),
 }));
@@ -21,6 +25,7 @@ import { revalidatePath } from "next/cache";
 import { sendClaimRevisionRequestedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { insertNotifications } from "@/lib/notifications";
 import { SPECIAL_UPLOADER_MESSAGES } from "@/lib/claim-document-uploaders";
 
 // Fase 11: penerima email distributor ditentukan modul penerima (diuji
@@ -499,6 +504,52 @@ describe("requestClaimItemRevisionAction", () => {
     await requestClaimItemRevisionAction("camp-1", "item-1", "Kurang jelas");
 
     expect(sendClaimRevisionRequestedEmail).not.toHaveBeenCalled();
+  });
+
+  it("menyimpan notifikasi lonceng untuk penerima yang sama dengan email revisi", async () => {
+    setupMocks({
+      campaign: {
+        id: "camp-1",
+        status: "claim_submitted",
+        name: "Promo A",
+        distributor_id: "dist-co-1",
+        skp_number: "SKP/2026/001",
+      },
+    });
+
+    await requestClaimItemRevisionAction("camp-1", "item-1", "File buram");
+
+    expect(insertNotifications).toHaveBeenCalledTimes(1);
+    const arg = vi.mocked(insertNotifications).mock.calls[0][1];
+    expect(arg.recipientIds).toEqual([DIST_RECIPIENT.id]);
+    expect(arg.campaignId).toBe("camp-1");
+    expect(arg.actorId).toBe("fin-1");
+    expect(arg.type).toBe("claim_revision_requested");
+    expect(arg.title).toContain("Invoice");
+    expect(arg.body).toContain("SKP/2026/001");
+    expect(arg.body).toContain("File buram");
+  });
+
+  it("Accept tidak membuat notifikasi", async () => {
+    setupMocks();
+    await acceptClaimItemAction("camp-1", "item-1");
+    expect(insertNotifications).not.toHaveBeenCalled();
+  });
+
+  it("notifikasi tetap tersimpan walau email gagal", async () => {
+    setupMocks();
+    vi.mocked(sendClaimRevisionRequestedEmail).mockRejectedValueOnce(new Error("resend down"));
+    const result = await requestClaimItemRevisionAction("camp-1", "item-1", "Kurang jelas");
+    expect(result).toEqual({ success: true });
+    expect(insertNotifications).toHaveBeenCalledTimes(1);
+  });
+
+  it("revisi tetap berhasil dan email tetap terkirim walau notifikasi gagal disimpan", async () => {
+    setupMocks();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    const result = await requestClaimItemRevisionAction("camp-1", "item-1", "Kurang jelas");
+    expect(result).toEqual({ success: true });
+    expect(sendClaimRevisionRequestedEmail).toHaveBeenCalledTimes(1);
   });
 
   it("still succeeds even if the notification step fails", async () => {

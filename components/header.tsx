@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Bell, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -10,8 +10,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { NotificationBell } from "@/components/notification-bell";
 import type { UserRole } from "@/types/database";
 
 const roleLabel: Record<UserRole, string> = {
@@ -26,11 +26,13 @@ const roleLabel: Record<UserRole, string> = {
 interface HeaderProps {
   fullName: string;
   role: UserRole;
+  userId: string;
+  /** SKP yang menunggu persetujuan pengguna (bagian "Perlu persetujuan"). */
   notificationCount: number;
   onLogout: () => void;
 }
 
-export function Header({ fullName, role, notificationCount, onLogout }: HeaderProps) {
+export function Header({ fullName, role, userId, notificationCount, onLogout }: HeaderProps) {
   const initials = fullName
     .split(" ")
     .map((n) => n[0])
@@ -44,15 +46,11 @@ export function Header({ fullName, role, notificationCount, onLogout }: HeaderPr
       <div />
 
       <div className="flex items-center gap-2">
-        {/* Notification bell */}
-        <Button variant="ghost" size="icon" className="relative text-slate-400">
-          <Bell className="h-5 w-5" />
-          {notificationCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white leading-none">
-              {notificationCount > 9 ? "9+" : notificationCount}
-            </span>
-          )}
-        </Button>
+        <NotificationBell
+          userId={userId}
+          approvalCount={notificationCount}
+          approvalsHref={role === "admin" || role === "superadmin" ? "/approvals" : "/campaigns"}
+        />
 
         {/* User menu */}
         <DropdownMenu>

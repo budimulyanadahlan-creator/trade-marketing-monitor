@@ -289,6 +289,19 @@ export type ClaimEventAction =
   // lama/baru di from_user_id/to_user_id.
   | "owner_transferred";
 
+export type NotificationRow = {
+  id: string;
+  /** Penerima. */
+  user_id: string;
+  campaign_id: string | null;
+  type: string;
+  title: string;
+  body: string;
+  actor_id: string | null;
+  created_at: string;
+  read_at: string | null;
+};
+
 export type ClaimEventRow = {
   id: string;
   campaign_id: string;
@@ -1091,6 +1104,26 @@ export type Database = {
             columns: ["document_type_id"];
             isOneToOne: false;
             referencedRelation: "claim_document_types";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      notifications: {
+        Row: NotificationRow;
+        Insert: Omit<NotificationRow, "id" | "created_at" | "read_at" | "campaign_id" | "actor_id"> & {
+          id?: string;
+          created_at?: string;
+          read_at?: string | null;
+          campaign_id?: string | null;
+          actor_id?: string | null;
+        };
+        Update: { read_at?: string | null };
+        Relationships: [
+          {
+            foreignKeyName: "notifications_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "campaigns";
             referencedColumns: ["id"];
           }
         ];

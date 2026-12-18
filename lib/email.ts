@@ -244,10 +244,12 @@ export interface ClaimRevisionRequestedEmailOptions {
 export async function sendClaimRevisionRequestedEmail(
   opts: ClaimRevisionRequestedEmailOptions
 ) {
-  if (process.env.SKP_EMAIL_ENABLED !== "true") {
+  // Alur Klaim via Pusat Fase 1: email alur klaim punya saklar sendiri,
+  // terpisah dari SKP_EMAIL_ENABLED (yang hanya untuk persetujuan SKP).
+  if (process.env.CLAIM_FLOW_EMAIL_ENABLED !== "true") {
     if (process.env.NODE_ENV === "development") {
       console.warn(
-        "[Email] SKP_EMAIL_ENABLED is not \"true\" — skipping claim revision requested email"
+        "[Email] CLAIM_FLOW_EMAIL_ENABLED is not \"true\" — skipping claim revision requested email"
       );
     }
     return;
