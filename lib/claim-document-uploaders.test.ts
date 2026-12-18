@@ -356,6 +356,10 @@ describe("specialDocumentWindowError — jendela status item terkunci (Fase 4)",
     expect(specialDocumentWindowError("ongoing", null)).toBeNull();
   });
 
+  it("open while the claim is Menunggu Pusat (Alur Klaim via Pusat Fase 2)", () => {
+    expect(specialDocumentWindowError("pusat_review", null)).toBeNull();
+  });
+
   it("open after Submit Klaim while the item is not yet accepted", () => {
     // masih kosong / belum ada baris verifikasi, menunggu diperiksa, diminta revisi
     expect(specialDocumentWindowError("claim_submitted", null)).toBeNull();

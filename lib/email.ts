@@ -1115,3 +1115,147 @@ function buildSpecialUploaderClaimSubmittedHtml(opts: {
 </body>
 </html>`;
 }
+
+// ============================================================
+// Alur Klaim via Pusat — email langkah alur klaim
+//
+// Semua email alur klaim memakai saklar CLAIM_FLOW_EMAIL_ENABLED, terpisah
+// dari SKP_EMAIL_ENABLED (persetujuan SKP). Kerangka HTML-nya satu
+// (buildClaimFlowHtml) supaya langkah berikutnya (diteruskan, dikembalikan,
+// ditarik) tinggal mengisi judul dan baris rincian.
+// ============================================================
+
+function claimFlowEmailReady(label: string): boolean {
+  if (process.env.CLAIM_FLOW_EMAIL_ENABLED !== "true") {
+    if (process.env.NODE_ENV === "development") {
+      console.warn(`[Email] CLAIM_FLOW_EMAIL_ENABLED is not "true" — skipping ${label} email`);
+    }
+    return false;
+  }
+  if (!process.env.RESEND_API_KEY) {
+    if (process.env.NODE_ENV === "development") {
+      console.warn("[Email] RESEND_API_KEY not set — skipping email notification");
+    }
+    return false;
+  }
+  return true;
+}
+
+/** `rows`: nilai kosong tidak ditampilkan. Semua teks di-escape di sini. */
+function buildClaimFlowHtml(opts: {
+  recipientName: string;
+  heading: string;
+  intro: string;
+  rows: [label: string, value: string | null | undefined][];
+  campaignUrl: string;
+}) {
+  const rows = opts.rows.filter(([, value]) => !!value);
+  const rowsHtml = rows
+    .map(([label, value], i) => {
+      const border = i === rows.length - 1 ? "" : "border-bottom:1px solid #e5e7eb;";
+      return `<tr>
+                  <td style="padding:12px 16px;background:#f9fafb;${border}font-weight:600;color:#374151;width:40%;font-size:14px;">${escapeHtml(label)}</td>
+                  <td style="padding:12px 16px;${border}color:#111827;font-size:14px;">${escapeHtml(value as string)}</td>
+                </tr>`;
+    })
+    .join("");
+
+  return `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(opts.heading)}</title>
+</head>
+<body style="margin:0;padding:0;background:#f1f5f9;font-family:Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,0.08);">
+          <tr>
+            <td style="background:#a16207;padding:28px 36px;">
+              <p style="margin:0;color:#fef08a;font-size:12px;text-transform:uppercase;letter-spacing:1px;font-weight:600;">Trade Marketing Monitor</p>
+              <h1 style="margin:8px 0 0;color:#ffffff;font-size:22px;font-weight:700;">${escapeHtml(opts.heading)}</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 36px;">
+              <p style="margin:0 0 16px;color:#374151;font-size:15px;">Halo, <strong>${escapeHtml(opts.recipientName)}</strong>,</p>
+              <p style="margin:0 0 24px;color:#374151;font-size:15px;">${escapeHtml(opts.intro)}</p>
+
+              <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e5e7eb;border-radius:8px;overflow:hidden;margin-bottom:28px;">
+                ${rowsHtml}
+              </table>
+
+              <table width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td align="center">
+                    <a href="${opts.campaignUrl}" style="display:inline-block;background:#a16207;color:#ffffff;padding:13px 32px;border-radius:7px;text-decoration:none;font-weight:700;font-size:15px;">Lihat Detail SKP</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 36px;border-top:1px solid #e5e7eb;background:#f9fafb;">
+              <p style="margin:0;color:#9ca3af;font-size:12px;">Email ini dikirim otomatis oleh sistem Trade Marketing Monitor. Mohon tidak membalas email ini.</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+export interface ClaimSentToPusatEmailOptions {
+  to: { email: string; name: string }[];
+  campaignName: string;
+  campaignId: string;
+  skpNumber?: string | null;
+  distributorName?: string | null;
+  regionName?: string | null;
+  /** Akun cabang yang menekan Kirim ke Pusat. */
+  senderName?: string | null;
+  /** Dokumen wajib yang belum ada filenya saat dikirim. */
+  missingDocumentNames?: string[];
+}
+
+/** Cabang mengirim klaim ke Pusat → petugas Pusat (Fase 2). */
+export async function sendClaimSentToPusatEmail(opts: ClaimSentToPusatEmailOptions) {
+  if (!claimFlowEmailReady("claim sent to Pusat")) return;
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+  const missing = opts.missingDocumentNames ?? [];
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[Klaim Menunggu Pusat] ${opts.campaignName}`,
+        html: buildClaimFlowHtml({
+          recipientName: name,
+          heading: "Klaim Menunggu Pusat",
+          intro:
+            "Cabang mengirim klaim SKP berikut ke Pusat. Klaim menunggu Anda sebelum diteruskan ke Finance.",
+          rows: [
+            ["Nama Campaign", opts.campaignName],
+            ["No. SKP", opts.skpNumber],
+            ["Perusahaan", opts.distributorName],
+            ["Region", opts.regionName],
+            ["Dikirim oleh", opts.senderName],
+            ["Dokumen belum ada", missing.length > 0 ? missing.join(", ") : null],
+          ],
+          campaignUrl,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some claim-sent-to-Pusat emails failed to send:", failed);
+  }
+}

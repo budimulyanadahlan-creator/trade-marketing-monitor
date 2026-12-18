@@ -31,6 +31,7 @@ const ALL_STATUSES: { value: CampaignStatus; label: string }[] = [
   { value: "approved", label: "Disetujui" },
   { value: "rejected", label: "Ditolak" },
   { value: "ongoing", label: "Berjalan" },
+  { value: "pusat_review", label: "Menunggu Pusat" },
   { value: "claim_submitted", label: "Klaim Diajukan" },
   { value: "claim_verified", label: "Terverifikasi" },
   { value: "ready_to_pay", label: "Akan Segera Dibayar" },

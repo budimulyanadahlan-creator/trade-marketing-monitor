@@ -27,6 +27,8 @@ import {
   type SpecialDocumentAccess,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { fetchPusatOfficerIds } from "@/lib/claim-flow-route-data";
+import { claimFlowRoute } from "@/lib/claim-flow-route";
 import { CampaignDetailClient, type ChildOwnerOption } from "./campaign-detail-client";
 import type { CampaignRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
@@ -64,6 +66,12 @@ export type ClaimDocument = {
    */
   specialUpload?: SpecialDocumentAccess;
 };
+
+/**
+ * Tahap Pusat pada sebuah SKP (Alur Klaim via Pusat). `applies` = perusahaan
+ * SKP punya petugas Pusat efektif; `isOfficer` = akun yang login salah satunya.
+ */
+export type PusatStageInfo = { applies: boolean; isOfficer: boolean };
 
 // Info budget AA untuk approver: dihitung server-side saat halaman dimuat.
 // Hanya dikirim ke client untuk role approver — angka sisa tidak boleh
@@ -544,11 +552,18 @@ export default async function CampaignDetailPage({ params }: Props) {
   const wantsClaimRequirements =
     showClaimSection && !!campaign.promotion_category_id && !campaign.is_national;
 
+  const PUSAT_STAGE_STATUSES: CampaignStatus[] = ["approved", "ongoing", "paid", "pusat_review"];
+  const wantsPusatStage =
+    !!campaign.distributor_id &&
+    !campaign.is_national &&
+    PUSAT_STAGE_STATUSES.includes(campaign.status);
+
   const [
     { data: itemsRaw },
     { data: requirementsRaw },
     { data: checklistsRaw },
     appointedByDocType,
+    pusatOfficerIdList,
   ] = await Promise.all([
     wantsItemVerifications
       ? supabase
@@ -583,7 +598,20 @@ export default async function CampaignDetailPage({ params }: Props) {
           () => new Map<string, AppointedUploader[]>()
         )
       : Promise.resolve(new Map<string, AppointedUploader[]>()),
+    // Alur Klaim via Pusat Fase 2: petugas Pusat efektif SKP ini (klien sistem,
+    // alasan sama). Hanya dicari pada status yang memakainya. Gagal baca =
+    // tombol Kirim ke Pusat tidak tampil; server tetap menegakkan aturannya.
+    wantsPusatStage
+      ? fetchPusatOfficerIds(createAdminClient(), {
+          distributor_id: campaign.distributor_id ?? null,
+          distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+        }).catch(() => [] as string[])
+      : Promise.resolve([] as string[]),
   ]);
+  const pusatStage: PusatStageInfo = {
+    applies: claimFlowRoute(pusatOfficerIdList) === "pusat",
+    isOfficer: pusatOfficerIdList.includes(user.id),
+  };
 
   for (const row of (itemsRaw ?? []) as unknown as ClaimItemRow[]) {
     const info: ClaimItemVerificationInfo = {
@@ -794,6 +822,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       userRole={userRole}
       userId={user.id}
       distributorAccess={distributorAccess}
+      pusatStage={pusatStage}
       nationalParent={nationalParent}
       nationalParentFiles={nationalParentFiles}
       claimOwnerName={claimOwnerName}

@@ -62,6 +62,8 @@ import {
   type DistributorCampaignAccess,
 } from "@/lib/distributor-campaign-guard";
 import { specialDocumentWindowError } from "@/lib/claim-document-uploaders";
+import { SEND_TO_PUSAT_STATUSES } from "@/lib/claim-flow-route";
+import { sendToPusatAction } from "@/app/actions/claim-flow";
 import { BudgetProgress } from "@/components/budget-progress";
 import {
   addRealizationAction,
@@ -99,6 +101,7 @@ import type {
   NationalClaimDeadlineInfo,
   NationalParentInfo,
   OpenChildClaimInfo,
+  PusatStageInfo,
 } from "./page";
 import type { NationalBudgetSummary } from "@/lib/national-skp";
 
@@ -173,6 +176,12 @@ interface Props {
    * melihat SKP anak perusahaan). Selalu "act" untuk role lain.
    */
   distributorAccess: DistributorCampaignAccess;
+  /**
+   * Tahap Pusat pada SKP ini (Alur Klaim via Pusat, lib/claim-flow-route.ts).
+   * `applies` = perusahaan SKP punya petugas Pusat efektif (jalur Pusat);
+   * `isOfficer` = akun yang login termasuk petugas itu.
+   */
+  pusatStage: PusatStageInfo;
   /** Klaim turunan (SKP Nasional Fase 2): SKP induknya; null untuk SKP lain. */
   nationalParent: NationalParentInfo | null;
   /** Lampiran surat SKP induk, ditampilkan di klaim turunan. */
@@ -1056,7 +1065,9 @@ export function ClaimChecklistSection({
         <p className="text-xs text-slate-500 mb-3">
           {campaignStatus === "claim_submitted"
             ? "Checklist terkunci — hanya item yang diminta revisi finance yang bisa diupload ulang."
-            : "Checklist tidak dapat diubah saat SKP berstatus ini."}
+            : campaignStatus === "pusat_review"
+              ? "Checklist terkunci — klaim sedang menunggu Pusat."
+              : "Checklist tidak dapat diubah saat SKP berstatus ini."}
         </p>
       )}
 
@@ -1647,6 +1658,88 @@ function MarkPaidDialog({
 }
 
 // ============================================================
+// Kirim ke Pusat Dialog (Alur Klaim via Pusat Fase 2)
+//
+// Tanpa isian nominal — angka klaim hanya berasal dari invoice Pusat.
+// Dokumen wajib yang belum ada filenya ditampilkan sebagai peringatan; cabang
+// tetap boleh mengirim ("Tetap kirim").
+// ============================================================
+
+function SendToPusatDialog({
+  campaignId,
+  missingDocs,
+  open,
+  onOpenChange,
+}: {
+  campaignId: string;
+  missingDocs: string[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [isPending, startTransition] = useTransition();
+  const hasMissing = missingDocs.length > 0;
+
+  function handleConfirm() {
+    startTransition(async () => {
+      const result = await sendToPusatAction(campaignId);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Klaim dikirim ke Pusat");
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Kirim Klaim ke Pusat</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-3 text-sm text-slate-300">
+          <p>
+            Klaim SKP ini akan dikirim ke Pusat distributor Anda. Pusat yang mengisi nilai invoice
+            dan meneruskannya ke Finance.
+          </p>
+          {hasMissing ? (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+              <p className="flex items-center gap-2 text-xs font-medium text-amber-200">
+                <TriangleAlert className="h-3.5 w-3.5 flex-shrink-0" />
+                {missingDocs.length} dokumen wajib belum diunggah
+              </p>
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-amber-300/90">
+                {missingDocs.map((name) => (
+                  <li key={name}>{name}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-amber-300/80">
+                Anda tetap bisa mengirim sekarang, tetapi dokumen tidak dapat ditambah selama klaim
+                menunggu Pusat.
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-400">
+              Semua dokumen wajib sudah diunggah. Selama klaim menunggu Pusat, dokumen tidak dapat
+              diubah.
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
+            Batal
+          </Button>
+          <Button onClick={handleConfirm} disabled={isPending}>
+            {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+            {hasMissing ? "Tetap kirim" : "Kirim ke Pusat"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
 // Realizations Section
 // ============================================================
 
@@ -1655,6 +1748,8 @@ export function RealizationsSection({
   realizations,
   canAddRealization,
   canSubmitKlaim,
+  canSendToPusat = false,
+  sendToPusatMissingDocs = [],
   submitKlaimAwaitingRealization = false,
   canCancelKlaim,
   canApproveClaim,
@@ -1668,6 +1763,10 @@ export function RealizationsSection({
   realizations: RealizationWithCreator[];
   canAddRealization: boolean;
   canSubmitKlaim: boolean;
+  /** Jalur Pusat: tombol Kirim ke Pusat menggantikan Submit Klaim. */
+  canSendToPusat?: boolean;
+  /** Dokumen wajib cabang yang belum ada filenya (peringatan di dialog). */
+  sendToPusatMissingDocs?: string[];
   /**
    * Distributor pemilik klaim melihat SKP berstatus Disetujui: Submit Klaim
    * baru aktif setelah Finance mencatat realisasi (status Berjalan). Tombol
@@ -1685,6 +1784,7 @@ export function RealizationsSection({
 }) {
   const [addOpen, setAddOpen] = useState(false);
   const [submitKlaimOpen, setSubmitKlaimOpen] = useState(false);
+  const [sendToPusatOpen, setSendToPusatOpen] = useState(false);
   const [markPaidOpen, setMarkPaidOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [, startDelete] = useTransition();
@@ -1752,6 +1852,12 @@ export function RealizationsSection({
             >
               <Receipt className="h-4 w-4" />
               Submit Klaim
+            </Button>
+          )}
+          {canSendToPusat && (
+            <Button size="sm" variant="outline" onClick={() => setSendToPusatOpen(true)}>
+              <Send className="h-4 w-4" />
+              Kirim ke Pusat
             </Button>
           )}
           {!canSubmitKlaim && submitKlaimAwaitingRealization && (
@@ -1959,6 +2065,13 @@ export function RealizationsSection({
         onOpenChange={setSubmitKlaimOpen}
       />
 
+      <SendToPusatDialog
+        campaignId={campaign.id}
+        missingDocs={sendToPusatMissingDocs}
+        open={sendToPusatOpen}
+        onOpenChange={setSendToPusatOpen}
+      />
+
       <MarkPaidDialog
         campaignId={campaign.id}
         open={markPaidOpen}
@@ -1980,6 +2093,7 @@ const claimEventIconMap: Record<string, React.ReactNode> = {
   item_accepted: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />,
   item_revision_requested: <TriangleAlert className="h-3.5 w-3.5 text-amber-400" />,
   holder_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
+  sent_to_pusat: <Send className="h-3.5 w-3.5 text-yellow-400" />,
   child_cancelled: <XCircle className="h-3.5 w-3.5 text-rose-400" />,
   owner_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
 };
@@ -1992,6 +2106,7 @@ const claimEventLabelMap: Record<string, string> = {
   item_accepted: "Item Diterima",
   item_revision_requested: "Revisi Diminta",
   holder_transferred: "Pemegang Klaim Dialihkan",
+  sent_to_pusat: "Dikirim ke Pusat",
   child_cancelled: "Klaim Dibatalkan",
   owner_transferred: "Kepemilikan Klaim Dialihkan",
 };
@@ -2558,6 +2673,7 @@ export function CampaignDetailClient({
   userRole,
   userId,
   distributorAccess,
+  pusatStage,
   nationalParent,
   nationalParentFiles,
   claimOwnerName,
@@ -2702,9 +2818,27 @@ export function CampaignDetailClient({
   const canTransferChildOwner = isAdminOrSuperadmin && isNationalChild;
   const [transferOwnerOpen, setTransferOwnerOpen] = useState(false);
 
+  // Alur Klaim via Pusat Fase 2: di perusahaan yang punya petugas Pusat
+  // efektif, cabang mengirim klaim ke Pusat (tanpa nominal) dari Disetujui,
+  // Berjalan, atau Dibayar — menggantikan Submit Klaim langsung ke Finance.
+  // Server memeriksa ulang (sendToPusatError + fungsi send_claim_to_pusat).
+  const onPusatRoute = pusatStage.applies && !isNational;
+  const canSendToPusat =
+    onPusatRoute &&
+    ["distributor", "admin", "superadmin"].includes(userRole) &&
+    distributorCanAct &&
+    SEND_TO_PUSAT_STATUSES.includes(campaign.status);
+  // Dokumen wajib yang belum ada filenya — peringatan di dialog, bukan
+  // pemblokir. Dokumen terkunci (Surat Pengantar) adalah tugas Pusat.
+  const sendToPusatMissingDocs = claimDocuments
+    .filter((d) => d.files.length === 0 && !d.specialUpload?.locked)
+    .map((d) => d.name);
+  const isAtPusat = campaign.status === "pusat_review";
+
   const canSubmitKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
     distributorCanAct &&
+    !onPusatRoute &&
     campaign.status === "ongoing";
 
   // Distributor yang boleh bertindak melihat Submit Klaim nonaktif selama
@@ -2715,6 +2849,7 @@ export function CampaignDetailClient({
     distributorCanAct &&
     !distributorReadOnly &&
     !isNational &&
+    !onPusatRoute &&
     campaign.status === "approved";
 
   const canCancelKlaim =
@@ -2757,7 +2892,7 @@ export function CampaignDetailClient({
     campaign.status === "paid";
 
   const PDF_ELIGIBLE_STATUSES = [
-    "approved", "ongoing", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed",
+    "approved", "ongoing", "pusat_review", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed",
   ] as const;
   const canDownloadPdf = PDF_ELIGIBLE_STATUSES.includes(
     campaign.status as (typeof PDF_ELIGIBLE_STATUSES)[number]
@@ -2766,6 +2901,7 @@ export function CampaignDetailClient({
   const showRealizationsSection =
     canAddRealization ||
     canSubmitKlaim ||
+    canSendToPusat ||
     submitKlaimAwaitingRealization ||
     canCancelKlaim ||
     canApproveClaim ||
@@ -3159,6 +3295,26 @@ export function CampaignDetailClient({
         </div>
       )}
 
+      {/* Alur Klaim via Pusat Fase 2: klaim sedang di Pusat distributor */}
+      {isAtPusat && (
+        <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 px-5 py-3 flex items-start gap-3">
+          <Clock className="h-4 w-4 text-yellow-300 mt-0.5 flex-shrink-0" />
+          <div>
+            <p className="text-sm font-medium text-yellow-200">
+              Menunggu Pusat
+              {claimHolderName ? ` — dikirim oleh ${claimHolderName}` : ""}
+            </p>
+            <p className="text-xs text-yellow-300/80 mt-0.5">
+              {pusatStage.isOfficer
+                ? "Klaim ini menunggu Anda. Dokumen cabang terkunci selama klaim di tahap Pusat; Surat Pengantar Klaim dapat Anda unggah di checklist dokumen di bawah."
+                : userRole === "distributor"
+                  ? "Klaim sudah dikirim ke Pusat. Dokumen klaim tidak dapat diubah sampai Pusat meneruskannya ke Finance atau mengembalikannya."
+                  : "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Belum ada yang perlu dikerjakan di tahap ini."}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* SKP Number & AA Reference */}
       <div className="rounded-xl border border-white/8 bg-white/2 px-6 py-4 flex flex-wrap gap-8">
         <div>
@@ -3437,6 +3593,8 @@ export function CampaignDetailClient({
           realizations={realizations}
           canAddRealization={canAddRealization}
           canSubmitKlaim={canSubmitKlaim}
+          canSendToPusat={canSendToPusat}
+          sendToPusatMissingDocs={sendToPusatMissingDocs}
           submitKlaimAwaitingRealization={submitKlaimAwaitingRealization}
           canCancelKlaim={canCancelKlaim}
           canApproveClaim={canApproveClaim}

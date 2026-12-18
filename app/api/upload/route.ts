@@ -8,6 +8,7 @@ import {
   specialDocumentWindowError,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { pusatReviewBranchLockError } from "@/lib/claim-flow-route";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import { storagePathFromFileUrl } from "@/lib/storage-path";
 import type { CampaignStatus } from "@/types/database";
@@ -272,7 +273,13 @@ export async function DELETE(request: NextRequest) {
 
       if (!CLAIM_DOCUMENT_EDITABLE_STATUSES.includes(campaign.status as CampaignStatus)) {
         return NextResponse.json(
-          { error: "Dokumen klaim hanya dapat dihapus saat SKP berstatus Approved atau Ongoing" },
+          {
+            // Alur Klaim via Pusat Fase 2: selama Menunggu Pusat dokumen
+            // cabang terkunci (policy campaign_files_delete, migrasi 089).
+            error:
+              pusatReviewBranchLockError(campaign.status) ??
+              "Dokumen klaim hanya dapat dihapus saat SKP berstatus Approved atau Ongoing",
+          },
           { status: 400 }
         );
       }

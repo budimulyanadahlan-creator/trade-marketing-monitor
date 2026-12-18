@@ -14,6 +14,7 @@ import {
   sendClaimRevisionRequestedEmail,
   sendClaimApprovedEmail,
   sendClaimHolderTransferredEmail,
+  sendClaimSentToPusatEmail,
 } from "./email";
 
 describe("sendSkpPendingDigestEmail", () => {
@@ -408,5 +409,73 @@ describe("sendClaimHolderTransferredEmail", () => {
     delete process.env.SKP_EMAIL_ENABLED;
     await sendClaimHolderTransferredEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendClaimSentToPusatEmail", () => {
+  const originalEnv = process.env;
+
+  const opts = {
+    to: [{ email: "meriana@example.com", name: "Meriana" }],
+    campaignName: "Promo Lebaran",
+    campaignId: "camp-1",
+    skpNumber: "0012/WWI/12/2026",
+    distributorName: "Esham Dima Mandiri",
+    regionName: "Jakarta",
+    senderName: "Handoko",
+    missingDocumentNames: ["Faktur Pajak", "Kwitansi"],
+  };
+
+  beforeEach(() => {
+    mockSend.mockReset();
+    mockSend.mockResolvedValue({ data: { id: "email-1" }, error: null });
+    process.env = {
+      ...originalEnv,
+      RESEND_API_KEY: "re_test_key",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
+    };
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
+    await sendClaimSentToPusatEmail(opts);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim satu email per petugas Pusat dengan subjek Menunggu Pusat", async () => {
+    await sendClaimSentToPusatEmail(opts);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "meriana@example.com",
+        subject: "[Klaim Menunggu Pusat] Promo Lebaran",
+      })
+    );
+  });
+
+  it("memuat No. SKP, pengirim, dan dokumen yang belum ada", async () => {
+    await sendClaimSentToPusatEmail(opts);
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).toContain("0012/WWI/12/2026");
+    expect(html).toContain("Handoko");
+    expect(html).toContain("Faktur Pajak, Kwitansi");
+  });
+
+  it("tanpa dokumen kurang, baris dokumen tidak ditampilkan", async () => {
+    await sendClaimSentToPusatEmail({ ...opts, missingDocumentNames: [] });
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).not.toContain("Dokumen belum ada");
+  });
+
+  it("nama dari pengguna di-escape", async () => {
+    await sendClaimSentToPusatEmail({ ...opts, senderName: "<b>Handoko</b>" });
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).not.toContain("<b>Handoko</b>");
+    expect(html).toContain("&lt;b&gt;Handoko&lt;/b&gt;");
   });
 });

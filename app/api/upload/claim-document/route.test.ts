@@ -24,6 +24,7 @@ import { compressImageIfNeeded } from "@/lib/image-compress";
 import { markChecklistFulfilled } from "@/lib/claim-checklist-sync";
 import { resetClaimItemToPending } from "@/lib/claim-item-verifications";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 import { SPECIAL_UPLOADER_MESSAGES } from "@/lib/claim-document-uploaders";
 import { DISTRIBUTOR_GUARD_MESSAGES } from "@/lib/distributor-campaign-guard";
 
@@ -794,5 +795,35 @@ describe("POST /api/upload/claim-document — sesudah klaim diajukan (Pengunggah
       verificationItem: { id: "item-1", status: "pending" },
     });
     expect((await POST(makeRequest())).status).toBe(400);
+  });
+});
+
+describe("POST /api/upload/claim-document — Menunggu Pusat (Alur Klaim via Pusat Fase 2)", () => {
+  const meriana = { id: "meriana", role: "distributor", is_active: true, distributor_id: "company-a" };
+  const skp = { id: "camp-1", status: "pusat_review", distributor_id: "company-a" };
+
+  it("menolak cabang mengunggah dokumen klaim selama Menunggu Pusat, dengan pesan jelas", async () => {
+    const { storageUpload, filesInsertChain } = setupMocks({ campaign: skp });
+
+    const res = await POST(makeRequest());
+    const json = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(json.error).toBe(CLAIM_FLOW_MESSAGES.branchLocked);
+    expect(storageUpload).not.toHaveBeenCalled();
+    expect(filesInsertChain.insert).not.toHaveBeenCalled();
+  });
+
+  it("petugas Pusat tetap mengunggah dokumen terkuncinya selama Menunggu Pusat", async () => {
+    const { filesInsertChain } = setupMocks({
+      campaign: skp,
+      appointed: [{ ...meriana, id: "dist-1" }],
+    });
+
+    const res = await POST(makeRequest());
+
+    expect(res.status).toBe(200);
+    expect(filesInsertChain.insert).toHaveBeenCalled();
+    expect(resetClaimItemToPending).not.toHaveBeenCalled();
   });
 });

@@ -19,6 +19,7 @@ describe("COMMITTED_CAMPAIGN_STATUSES", () => {
         "approved_l4",
         "approved",
         "ongoing",
+        "pusat_review",
         "claim_submitted",
         "claim_verified",
         "ready_to_pay",
@@ -46,7 +47,7 @@ describe("COMMITTED_CAMPAIGN_STATUSES", () => {
 describe("DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES", () => {
   it("memuat status sejak disetujui sampai selesai, termasuk seluruh alur klaim", () => {
     expect([...DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES].sort()).toEqual(
-      ["approved", "ongoing", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"].sort()
+      ["approved", "ongoing", "pusat_review", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"].sort()
     );
   });
 

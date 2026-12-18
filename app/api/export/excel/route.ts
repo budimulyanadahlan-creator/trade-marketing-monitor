@@ -25,6 +25,7 @@ const STATUS_LABELS: Record<CampaignStatus, string> = {
   approved: "Disetujui",
   rejected: "Ditolak",
   ongoing: "Berjalan",
+  pusat_review: "Menunggu Pusat",
   claim_submitted: "Klaim Diajukan",
   claim_verified: "Terverifikasi",
   ready_to_pay: "Akan Segera Dibayar",

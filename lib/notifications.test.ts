@@ -1,5 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
-import { buildClaimRevisionNotification, insertNotifications } from "./notifications";
+import {
+  buildClaimRevisionNotification,
+  buildClaimSentToPusatNotification,
+  insertNotifications,
+} from "./notifications";
 
 describe("buildClaimRevisionNotification", () => {
   it("memuat No. SKP, nama item, dan catatan Finance", () => {
@@ -63,5 +67,34 @@ describe("insertNotifications", () => {
     await expect(
       insertNotifications(admin, { recipientIds: ["u1"], campaignId: "c", actorId: null, ...content })
     ).rejects.toThrow("boom");
+  });
+});
+
+describe("buildClaimSentToPusatNotification", () => {
+  it("memuat No. SKP, nama SKP, dan pengirim", () => {
+    const n = buildClaimSentToPusatNotification({
+      skpNumber: "0012/WWI/12/2026",
+      campaignName: "Promo Natal",
+      senderName: "Handoko",
+      missingDocumentNames: [],
+    });
+    expect(n.type).toBe("claim_sent_to_pusat");
+    expect(n.title).toBe("Klaim menunggu Pusat");
+    expect(n.body).toContain("0012/WWI/12/2026");
+    expect(n.body).toContain("Promo Natal");
+    expect(n.body).toContain("Handoko");
+    expect(n.body).not.toContain("belum ada");
+  });
+
+  it("menyebut dokumen wajib yang belum ada", () => {
+    const n = buildClaimSentToPusatNotification({
+      skpNumber: null,
+      campaignName: "Promo Natal",
+      senderName: null,
+      missingDocumentNames: ["Faktur Pajak", "Kwitansi"],
+    });
+    expect(n.body.startsWith("Promo Natal")).toBe(true);
+    expect(n.body).toContain("2 dokumen wajib belum ada: Faktur Pajak, Kwitansi");
+    expect(n.body).not.toContain("null");
   });
 });

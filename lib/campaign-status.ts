@@ -10,6 +10,7 @@ export const COMMITTED_CAMPAIGN_STATUSES: readonly CampaignStatus[] = [
   "approved_l4",
   "approved",
   "ongoing",
+  "pusat_review",
   "claim_submitted",
   "claim_verified",
   "ready_to_pay",
@@ -24,6 +25,7 @@ export const COMMITTED_CAMPAIGN_STATUSES: readonly CampaignStatus[] = [
 export const DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES: readonly CampaignStatus[] = [
   "approved",
   "ongoing",
+  "pusat_review",
   "claim_submitted",
   "claim_verified",
   "ready_to_pay",
@@ -133,6 +135,10 @@ export const statusConfig: Record<
   ongoing: {
     label: "Berjalan",
     className: "bg-amber-500/15 text-amber-400 border-amber-500/25",
+  },
+  pusat_review: {
+    label: "Menunggu Pusat",
+    className: "bg-yellow-500/15 text-yellow-400 border-yellow-500/25",
   },
   claim_submitted: {
     label: "Klaim Diajukan",

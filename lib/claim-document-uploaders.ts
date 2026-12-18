@@ -39,7 +39,7 @@ export const SPECIAL_UPLOADER_MESSAGES = {
   itemAccepted:
     "Dokumen ini sudah di-Accept Finance dan tidak dapat diubah lagi.",
   statusClosed:
-    "Dokumen ini hanya dapat diunggah atau dihapus saat SKP berstatus Disetujui, Berjalan, atau Klaim Diajukan.",
+    "Dokumen ini hanya dapat diunggah atau dihapus saat SKP berstatus Disetujui, Berjalan, Menunggu Pusat, atau Klaim Diajukan.",
   awaitingPusat:
     "Dokumen ini masih ditunggu dari Pusat — belum ada file yang diunggah, jadi belum dapat di-Accept.",
 } as const;
@@ -244,8 +244,8 @@ export function specialUploaderReachError(
 // Jendela status item terkunci (Fase 4)
 //
 // Bagi yang BOLEH mengunggah item terkunci (pengunggah khusus efektif, atau
-// admin/superadmin), upload / ganti / hapus file terbuka saat SKP Disetujui
-// atau Berjalan, dan saat Klaim Diajukan selama item verifikasi dokumen itu
+// admin/superadmin), upload / ganti / hapus file terbuka saat SKP Disetujui,
+// Berjalan, atau Menunggu Pusat (089), dan saat Klaim Diajukan selama item verifikasi dokumen itu
 // BELUM Accept — masih kosong, menunggu diperiksa, maupun diminta revisi.
 // Kunci pemegang klaim tidak berlaku di sini. Begitu Finance Accept, atau
 // status SKP melewati Klaim Diajukan, item tertutup.
@@ -264,7 +264,15 @@ export function specialDocumentWindowError(
   campaignStatus: string | null | undefined,
   itemStatus: string | null | undefined
 ): string | null {
-  if (campaignStatus === "approved" || campaignStatus === "ongoing") return null;
+  // Menunggu Pusat (Alur Klaim via Pusat Fase 2): petugas Pusat mengunggah
+  // Surat Pengantar Klaim selama klaim menunggunya.
+  if (
+    campaignStatus === "approved" ||
+    campaignStatus === "ongoing" ||
+    campaignStatus === "pusat_review"
+  ) {
+    return null;
+  }
   if (campaignStatus === "claim_submitted") {
     return itemStatus === "accepted" ? SPECIAL_UPLOADER_MESSAGES.itemAccepted : null;
   }

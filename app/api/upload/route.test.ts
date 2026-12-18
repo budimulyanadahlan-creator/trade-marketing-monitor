@@ -16,6 +16,7 @@ import { DELETE, POST } from "./route";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { syncChecklistAfterFileDelete } from "@/lib/claim-checklist-sync";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 
 function makeSelectChain(result: { data: unknown }) {
   const chain: Record<string, unknown> = {};
@@ -433,5 +434,35 @@ describe("DELETE /api/upload — sesudah klaim diajukan (Pengunggah Khusus Fase 
 
     expect(res.status).toBe(400);
     expect(storageRemove).not.toHaveBeenCalled();
+  });
+});
+
+describe("DELETE /api/upload — Menunggu Pusat (Alur Klaim via Pusat Fase 2)", () => {
+  const meriana = { id: "meriana", role: "distributor", is_active: true, distributor_id: "company-a" };
+  const ownFile = {
+    file_url: "path/to/file.jpg",
+    uploaded_by: "dist-1",
+    campaign_id: "camp-1",
+    document_type_id: "doc-1",
+  };
+  const skp = { status: "pusat_review", distributor_id: "company-a", claim_submitted_by: "dist-1" };
+
+  it("menolak cabang menghapus dokumen klaimnya selama Menunggu Pusat, dengan pesan jelas", async () => {
+    const { storageRemove } = setupMocks(ownFile, skp);
+
+    const res = await DELETE(makeRequest("file-1"));
+    const json = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(json.error).toBe(CLAIM_FLOW_MESSAGES.branchLocked);
+    expect(storageRemove).not.toHaveBeenCalled();
+  });
+
+  it("petugas Pusat tetap menghapus dokumen terkuncinya selama Menunggu Pusat", async () => {
+    setupMocks(ownFile, skp, { appointed: [{ ...meriana, id: "dist-1" }] });
+
+    const res = await DELETE(makeRequest("file-1"));
+
+    expect(res.status).toBe(200);
   });
 });

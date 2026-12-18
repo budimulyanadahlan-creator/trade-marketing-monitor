@@ -13,6 +13,13 @@ import {
   type SpecialUploaderWorklistPriority,
 } from "@/lib/claim-document-worklist";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import {
+  PUSAT_WORKLIST_LABEL,
+  PUSAT_WORKLIST_PRIORITY_LABELS,
+  isPusatDocumentTypeName,
+  pusatOfficerIds,
+  pusatWorklistPriority,
+} from "@/lib/claim-flow-route";
 import type { AppointedUploader } from "@/lib/claim-document-uploaders";
 import { CampaignsClient } from "./campaigns-client";
 import type { ClaimItemStatus, DistributorScope, UserRole } from "@/types/database";
@@ -317,6 +324,13 @@ export default async function CampaignsPage({
   // per baris. Aturannya ada di lib/claim-document-worklist.ts.
   let worklistLabel: string | null = null;
   let worklistPriorityByCampaignId: Record<string, SpecialUploaderWorklistPriority> = {};
+  // Alur Klaim via Pusat Fase 2: akun yang ditunjuk untuk Surat Pengantar
+  // Klaim (petugas Pusat) memakai daftar kerja "Menunggu Pusat" — klaim
+  // berstatus Menunggu Pusat yang petugas efektifnya akun ini, ditambah klaim
+  // yang sudah di Finance tetapi dokumen terkuncinya masih ditunggu / diminta
+  // revisi. Pengunggah khusus jenis dokumen lain tetap memakai daftar lama.
+  let worklistPriorityLabels: Record<SpecialUploaderWorklistPriority, string> | null = null;
+  let worklistIsPusat = false;
   if (isDistributor) {
     // Klien sistem: distributor tidak selalu boleh membaca baris akun lain.
     // Gagal baca hanya menyembunyikan filter.
@@ -334,6 +348,11 @@ export default async function CampaignsPage({
           ["approved", "ongoing", "claim_submitted"].includes(c.status) &&
           !c.is_national &&
           !!c.promotion_category_id
+      );
+      // Tidak bergantung kategori promosi: klaim Menunggu Pusat menunggu
+      // petugasnya walaupun kategorinya tidak mewajibkan Surat Pengantar.
+      const atPusat = (campaigns ?? []).filter(
+        (c) => c.status === "pusat_review" && !c.is_national
       );
       const candidateIds = candidates.map((c) => c.id);
       const submittedIds = candidates
@@ -398,6 +417,31 @@ export default async function CampaignsPage({
           files: fileChunks.flatMap((r) => r.data ?? []),
           itemVerifications: itemChunks.flatMap((r) => r.data ?? []),
         });
+
+        const pusatAppointed = (docTypes ?? [])
+          .filter((d) => isPusatDocumentTypeName(d.name))
+          .flatMap((d) => myAppointedByDocType.get(d.id) ?? []);
+        if (pusatAppointed.length > 0) {
+          worklistIsPusat = true;
+          worklistLabel = PUSAT_WORKLIST_LABEL;
+          worklistPriorityLabels = PUSAT_WORKLIST_PRIORITY_LABELS;
+          const legacy = worklistPriorityByCampaignId;
+          const merged: Record<string, SpecialUploaderWorklistPriority> = {};
+          for (const c of [...atPusat, ...candidates]) {
+            const isOfficer = pusatOfficerIds(
+              {
+                distributor_id: c.distributor_id ?? null,
+                distributor_parent_id:
+                  (c.distributor as { parent_distributor_id?: string | null } | null)
+                    ?.parent_distributor_id ?? null,
+              },
+              pusatAppointed
+            ).includes(user.id);
+            const priority = pusatWorklistPriority(c, isOfficer, legacy[c.id]);
+            if (priority !== null) merged[c.id] = priority;
+          }
+          worklistPriorityByCampaignId = merged;
+        }
       }
     }
   }
@@ -442,6 +486,8 @@ export default async function CampaignsPage({
       campaigns={displayedCampaigns}
       worklistLabel={worklistLabel}
       worklistOnly={worklistOnly}
+      worklistPriorityLabels={worklistPriorityLabels}
+      worklistIsPusat={worklistIsPusat}
       worklistPriorityByCampaignId={worklistPriorityByCampaignId}
       noDistributorOnly={noDistributorOnly}
       userRole={profile?.role ?? "user"}

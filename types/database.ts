@@ -10,6 +10,9 @@ export type CampaignStatus =
   | "approved"
   | "rejected"
   | "ongoing"
+  // Menunggu Pusat (Alur Klaim via Pusat, migrasi 088): klaim dikirim cabang,
+  // belum diteruskan petugas Pusat ke Finance.
+  | "pusat_review"
   | "claim_submitted"
   | "claim_verified"
   | "ready_to_pay"
@@ -174,6 +177,10 @@ export type CampaignRow = {
   claim_amount: number | null;
   claim_submitted_at: string | null;
   claim_submitted_by: string | null;
+  /** Status sebelum dikirim ke Pusat (migrasi 089) — dipulihkan saat dikembalikan / ditarik. */
+  pre_pusat_status: CampaignStatus | null;
+  /** Catatan pengembalian terakhir dari Pusat; dikosongkan saat dikirim ulang. */
+  pusat_return_note: string | null;
   paid_at: string | null;
   paid_note: string | null;
   /** SKP induk nasional (migrasi 074): tanpa distributor, region National. */
@@ -287,7 +294,9 @@ export type ClaimEventAction =
   | "child_cancelled"
   // Kepemilikan klaim turunan dialihkan admin (migrasi 081); pemilik
   // lama/baru di from_user_id/to_user_id.
-  | "owner_transferred";
+  | "owner_transferred"
+  // Cabang mengirim klaim ke Pusat (Alur Klaim via Pusat, migrasi 089).
+  | "sent_to_pusat";
 
 export type NotificationRow = {
   id: string;
@@ -808,7 +817,7 @@ export type Database = {
       };
       campaigns: {
         Row: CampaignRow;
-        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by"> & {
+        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "pre_pusat_status" | "pusat_return_note" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by"> & {
           id?: string;
           claim_deadline?: string | null;
           national_closed_at?: string | null;
@@ -826,6 +835,8 @@ export type Database = {
           claim_amount?: number | null;
           claim_submitted_at?: string | null;
           claim_submitted_by?: string | null;
+          pre_pusat_status?: CampaignStatus | null;
+          pusat_return_note?: string | null;
           paid_at?: string | null;
           paid_note?: string | null;
           mechanism?: string;
@@ -1725,6 +1736,10 @@ export type Database = {
       create_national_child_claim: {
         Args: { p_parent_id: string; p_owner_id: string };
         Returns: string;
+      };
+      send_claim_to_pusat: {
+        Args: { p_campaign_id: string; p_actor_id: string };
+        Returns: undefined;
       };
       cancel_national_child_claim: {
         Args: { p_child_id: string; p_actor_id: string };

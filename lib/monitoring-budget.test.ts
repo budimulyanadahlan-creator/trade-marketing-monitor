@@ -620,3 +620,19 @@ describe("SKP nasional di Monitoring Budget", () => {
     expect(agg.grandTotal.total).toBe(3_500_000);
   });
 });
+
+describe("Menunggu Pusat di Monitoring Budget (Alur Klaim via Pusat Fase 2)", () => {
+  it("SKP berstatus Menunggu Pusat dihitung sebagai komitmen", () => {
+    const result = aggregateMonitoringBudget({
+      fiscalYear: 2026,
+      quarter: 2,
+      categories: CATEGORIES,
+      budgets: [{ promotion_category_id: "tp1", total_amount: 1000 }],
+      campaigns: [
+        campaign("tp1", 100, "2026-07-05"),
+        campaign("tp1", 70, "2026-07-20", "pusat_review"),
+      ],
+    });
+    expect(result.tpRows[0].months).toEqual([170, 0, 0]);
+  });
+});

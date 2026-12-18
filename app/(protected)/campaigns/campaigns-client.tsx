@@ -94,6 +94,10 @@ interface Props {
   worklistLabel?: string | null;
   /** Daftar sedang difilter `?menunggu=dokumen` (sudah diurutkan server). */
   worklistOnly?: boolean;
+  /** Label lencana per prioritas; null = label daftar kerja pengunggah khusus. */
+  worklistPriorityLabels?: Record<SpecialUploaderWorklistPriority, string> | null;
+  /** Daftar kerja "Menunggu Pusat" (petugas Pusat, Alur Klaim via Pusat Fase 2). */
+  worklistIsPusat?: boolean;
   /** SKP yang menunggu dokumen dari akun ini → prioritas (1 = paling mendesak). */
   worklistPriorityByCampaignId?: Record<string, SpecialUploaderWorklistPriority>;
   /** Akun yang login: tombol Edit untuk SKP buatannya atau rekan Sales satu region. */
@@ -122,6 +126,8 @@ export function CampaignsClient({
   nationalClaimCountByCampaignId = {},
   worklistLabel = null,
   worklistOnly = false,
+  worklistPriorityLabels = null,
+  worklistIsPusat = false,
   worklistPriorityByCampaignId = {},
   draftEditActor,
 }: Props) {
@@ -361,9 +367,9 @@ export function CampaignsClient({
         <div className="flex items-start gap-2 rounded-lg border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-200">
           <FileClock className="mt-0.5 h-4 w-4 flex-shrink-0" />
           <span>
-            {worklistLabel}: {campaigns.length} SKP. Urutan: revisi diminta, lalu klaim yang sudah
-            diajukan, lalu SKP Disetujui / Berjalan. SKP hilang dari daftar ini setelah dokumennya
-            diunggah.
+            {worklistIsPusat
+              ? `${worklistLabel}: ${campaigns.length} SKP. Urutan: revisi diminta Finance, lalu klaim yang dikirim cabang dan menunggu Anda, lalu klaim yang sudah di Finance tetapi dokumennya belum ada.`
+              : `${worklistLabel}: ${campaigns.length} SKP. Urutan: revisi diminta, lalu klaim yang sudah diajukan, lalu SKP Disetujui / Berjalan. SKP hilang dari daftar ini setelah dokumennya diunggah.`}
           </span>
         </div>
       )}
@@ -453,7 +459,7 @@ export function CampaignsClient({
                             }`}
                           >
                             {
-                              SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS[
+                              (worklistPriorityLabels ?? SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS)[
                                 worklistPriorityByCampaignId[campaign.id]
                               ]
                             }
@@ -626,7 +632,7 @@ export function CampaignsClient({
                             <Pencil className="h-3 w-3" />
                           </Button>
                         )}
-                        {["approved", "ongoing", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"].includes(campaign.status) &&
+                        {["approved", "ongoing", "pusat_review", "claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"].includes(campaign.status) &&
                           canOpen(campaign.id) && (
                           <Button
                             asChild
@@ -661,7 +667,9 @@ export function CampaignsClient({
                   {query.trim()
                     ? `Tidak ada SKP yang cocok dengan "${query.trim()}".`
                     : worklistOnly
-                    ? "Tidak ada SKP yang menunggu dokumen dari Anda."
+                    ? worklistIsPusat
+                      ? "Tidak ada klaim yang menunggu Pusat."
+                      : "Tidak ada SKP yang menunggu dokumen dari Anda."
                     : onlyChecklistReady
                     ? "Tidak ada SKP approved dengan checklist yang sudah lengkap."
                     : 'Belum ada SKP. Klik "SKP Baru" untuk memulai.'}

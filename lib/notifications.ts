@@ -12,7 +12,7 @@
 
 import type { createAdminClient } from "@/lib/supabase/server";
 
-export type NotificationType = "claim_revision_requested";
+export type NotificationType = "claim_revision_requested" | "claim_sent_to_pusat";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -32,6 +32,29 @@ export function buildClaimRevisionNotification(opts: {
     type: "claim_revision_requested",
     title: `Revisi klaim diminta: ${opts.itemLabel}`,
     body: `${skp}${opts.campaignName}. Catatan Finance: ${opts.note}`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk petugas Pusat saat cabang mengirim klaim
+ * (Alur Klaim via Pusat, Fase 2).
+ */
+export function buildClaimSentToPusatNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  senderName: string | null;
+  missingDocumentNames: string[];
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const sender = opts.senderName ? ` Dikirim oleh ${opts.senderName}.` : "";
+  const missing =
+    opts.missingDocumentNames.length > 0
+      ? ` ${opts.missingDocumentNames.length} dokumen wajib belum ada: ${opts.missingDocumentNames.join(", ")}.`
+      : "";
+  return {
+    type: "claim_sent_to_pusat",
+    title: "Klaim menunggu Pusat",
+    body: `${skp}${opts.campaignName}.${sender}${missing}`,
   };
 }
 

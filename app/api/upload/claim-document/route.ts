@@ -15,6 +15,7 @@ import {
   specialUploaderReachError,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { pusatReviewBranchLockError } from "@/lib/claim-flow-route";
 import { nationalParentActivityError } from "@/lib/national-skp";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import type { CampaignStatus } from "@/types/database";
@@ -210,7 +211,11 @@ export async function POST(request: NextRequest) {
   } else if (!EDITABLE_STATUSES.includes(campaign.status as CampaignStatus) && !isClaimSubmitted) {
     return NextResponse.json(
       {
-        error: "Dokumen klaim hanya dapat diupload saat SKP berstatus Approved atau Ongoing",
+        // Alur Klaim via Pusat Fase 2: selama Menunggu Pusat dokumen cabang
+        // terkunci (RLS campaign_files_insert_distributor juga menolaknya).
+        error:
+          pusatReviewBranchLockError(campaign.status) ??
+          "Dokumen klaim hanya dapat diupload saat SKP berstatus Approved atau Ongoing",
       },
       { status: 400 }
     );

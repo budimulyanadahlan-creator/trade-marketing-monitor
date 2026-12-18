@@ -71,6 +71,7 @@ export function getQuarterDateRange(
 export const MONITORING_COMMITTED_STATUSES: readonly CampaignStatus[] = [
   "approved",
   "ongoing",
+  "pusat_review",
   "claim_submitted",
   "claim_verified",
   "ready_to_pay",
