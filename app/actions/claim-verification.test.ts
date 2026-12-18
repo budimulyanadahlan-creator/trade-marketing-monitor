@@ -246,6 +246,25 @@ describe("acceptClaimItemAction", () => {
     );
   });
 
+  it("klaim ber-invoice: item nominal dicatat sebagai Nilai Invoice", async () => {
+    const { claimEventsChain } = setupMocks({
+      campaign: {
+        id: "camp-1",
+        status: "claim_submitted",
+        name: "Promo A",
+        distributor_id: "dist-co-1",
+        claim_invoice_realization_id: "real-1",
+      } as never,
+      item: { id: "item-2", campaign_id: "camp-1", item_type: "amount", claim_document_types: null },
+    });
+
+    await acceptClaimItemAction("camp-1", "item-2");
+
+    expect(claimEventsChain.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ item_label: "Nilai Invoice" })
+    );
+  });
+
   it("admin can accept as a fallback", async () => {
     setupMocks({ userId: "admin-1", role: "admin" });
     const result = await acceptClaimItemAction("camp-1", "item-1");

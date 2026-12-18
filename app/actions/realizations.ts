@@ -452,7 +452,9 @@ export async function updateClaimAmountAction(
 
     const { data: campaign } = await supabase
       .from("campaigns")
-      .select("id, status, distributor_id, region_id, claim_submitted_by, parent_campaign_id, claim_owner_id")
+      .select(
+        "id, status, distributor_id, region_id, claim_submitted_by, parent_campaign_id, claim_owner_id, claim_invoice_realization_id"
+      )
       .eq("id", campaignId)
       .single();
 
@@ -472,6 +474,16 @@ export async function updateClaimAmountAction(
     if (campaign.status !== "claim_submitted") {
       return {
         error: "Nominal klaim hanya dapat diedit saat SKP berstatus Klaim Diajukan",
+      };
+    }
+
+    // Alur Klaim via Pusat Fase 3: nominal klaim ber-invoice adalah Nilai
+    // Invoice yang ditulis Pusat dan tersimpan sebagai baris realisasi —
+    // mengubah claim_amount saja akan membuat keduanya berbeda.
+    if (campaign.claim_invoice_realization_id) {
+      return {
+        error:
+          "Nominal klaim ini adalah Nilai Invoice dari Pusat — tidak dapat diubah dari sini",
       };
     }
 

@@ -96,6 +96,54 @@ export async function fetchMissingClaimDocumentNames(
     .map((d) => d.name);
 }
 
+/**
+ * Keadaan Surat Pengantar Klaim pada sebuah SKP: `required` bila kategori
+ * promosinya mencantumkan dokumen itu di syarat klaim, `fileCount` = jumlah
+ * file yang sudah diunggah untuk jenis dokumen itu. Bahan forwardToFinanceError.
+ */
+export async function fetchPusatDocumentStatus(
+  admin: Admin,
+  campaignId: string,
+  promotionCategoryId: string | null
+): Promise<{ required: boolean; fileCount: number }> {
+  if (!promotionCategoryId) return { required: false, fileCount: 0 };
+
+  const { data: requirements, error: reqErr } = await admin
+    .from("claim_requirements")
+    .select("document_type_id, claim_document_types(name)")
+    .eq("promotion_category_id", promotionCategoryId);
+  if (reqErr) throw new Error(reqErr.message);
+
+  const docTypeIds = (requirements ?? [])
+    .filter((r) =>
+      isPusatDocumentTypeName(
+        (r.claim_document_types as unknown as { name: string } | null)?.name
+      )
+    )
+    .map((r) => r.document_type_id);
+  if (docTypeIds.length === 0) return { required: false, fileCount: 0 };
+
+  const { count, error: fileErr } = await admin
+    .from("campaign_files")
+    .select("id", { count: "exact", head: true })
+    .eq("campaign_id", campaignId)
+    .in("document_type_id", docTypeIds);
+  if (fileErr) throw new Error(fileErr.message);
+
+  return { required: true, fileCount: count ?? 0 };
+}
+
+/** ID semua akun Finance aktif — penerima notifikasi klaim yang sampai ke Finance. */
+export async function fetchActiveFinanceIds(admin: Admin): Promise<string[]> {
+  const { data, error } = await admin
+    .from("users")
+    .select("id")
+    .eq("role", "finance")
+    .eq("is_active", true);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((u) => u.id);
+}
+
 export type UserRecipient = { id: string; email: string; name: string };
 
 /** Alamat email + nama akun aktif untuk daftar ID (akun tanpa email dilewati). */

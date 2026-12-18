@@ -12,7 +12,10 @@
 
 import type { createAdminClient } from "@/lib/supabase/server";
 
-export type NotificationType = "claim_revision_requested" | "claim_sent_to_pusat";
+export type NotificationType =
+  | "claim_revision_requested"
+  | "claim_sent_to_pusat"
+  | "claim_forwarded_to_finance";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -55,6 +58,27 @@ export function buildClaimSentToPusatNotification(opts: {
     type: "claim_sent_to_pusat",
     title: "Klaim menunggu Pusat",
     body: `${skp}${opts.campaignName}.${sender}${missing}`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk Finance saat petugas Pusat meneruskan klaim
+ * (Alur Klaim via Pusat, Fase 3).
+ */
+export function buildClaimForwardedToFinanceNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  forwarderName: string | null;
+  invoiceNumber: string;
+  invoiceAmount: number;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const forwarder = opts.forwarderName ? ` Diteruskan oleh ${opts.forwarderName}.` : "";
+  const amount = `Rp ${new Intl.NumberFormat("id-ID").format(opts.invoiceAmount)}`;
+  return {
+    type: "claim_forwarded_to_finance",
+    title: "Klaim siap diverifikasi",
+    body: `${skp}${opts.campaignName}.${forwarder} Invoice ${opts.invoiceNumber} senilai ${amount}.`,
   };
 }
 

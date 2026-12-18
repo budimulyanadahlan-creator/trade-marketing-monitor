@@ -5,7 +5,10 @@ vi.mock("@/lib/supabase/server", () => ({
   createAdminClient: vi.fn(),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("@/lib/email", () => ({ sendClaimSentToPusatEmail: vi.fn() }));
+vi.mock("@/lib/email", () => ({
+  sendClaimSentToPusatEmail: vi.fn(),
+  sendClaimForwardedToFinanceEmail: vi.fn(),
+}));
 vi.mock("@/lib/notifications", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/notifications")>()),
   insertNotifications: vi.fn(),
@@ -14,19 +17,23 @@ vi.mock("@/lib/claim-flow-route-data", () => ({
   fetchPusatOfficerIds: vi.fn(),
   fetchMissingClaimDocumentNames: vi.fn(),
   fetchUserRecipients: vi.fn(),
+  fetchPusatDocumentStatus: vi.fn(),
+  fetchActiveFinanceIds: vi.fn(),
 }));
 
-import { sendToPusatAction } from "./claim-flow";
+import { forwardToFinanceAction, sendToPusatAction } from "./claim-flow";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
-import { sendClaimSentToPusatEmail } from "@/lib/email";
+import { sendClaimForwardedToFinanceEmail, sendClaimSentToPusatEmail } from "@/lib/email";
 import { insertNotifications } from "@/lib/notifications";
 import {
+  fetchActiveFinanceIds,
   fetchMissingClaimDocumentNames,
+  fetchPusatDocumentStatus,
   fetchPusatOfficerIds,
   fetchUserRecipients,
 } from "@/lib/claim-flow-route-data";
-import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
+import { CLAIM_FLOW_MESSAGES, todayInJakarta } from "@/lib/claim-flow-route";
 
 const CABANG = {
   role: "distributor",
@@ -225,5 +232,181 @@ describe("sendToPusatAction", () => {
     setup({ profile: { ...CABANG, is_active: false } });
     const result = await sendToPusatAction("camp-1");
     expect(result).toEqual({ error: "Akun tidak aktif" });
+  });
+});
+
+describe("forwardToFinanceAction", () => {
+  const MERIANA = { ...CABANG, full_name: "Meriana", distributor_scope: "pusat", region_id: null };
+  const AT_PUSAT = { ...CAMPAIGN, status: "pusat_review" };
+  const INVOICE = { invoiceNumber: "INV-001", invoiceAmount: 1_500_000, invoiceDate: "2026-12-01" };
+
+  function setupForward(
+    opts: Parameters<typeof setup>[0] & {
+      pusatDocument?: { required: boolean; fileCount: number };
+      financeIds?: string[];
+    } = {}
+  ) {
+    const result = setup({ userId: "meriana", profile: MERIANA, campaign: AT_PUSAT, ...opts });
+    vi.mocked(fetchPusatDocumentStatus).mockResolvedValue(
+      opts.pusatDocument ?? { required: true, fileCount: 1 }
+    );
+    vi.mocked(fetchActiveFinanceIds).mockResolvedValue(opts.financeIds ?? ["rara"]);
+    vi.mocked(fetchUserRecipients).mockResolvedValue([
+      { id: "rara", email: "finance_admin@example.com", name: "Rara" },
+    ]);
+    return result;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("petugas Pusat meneruskan klaim beserta invoice lewat fungsi database", async () => {
+    const { rpc } = setupForward();
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith("forward_claim_to_finance", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "meriana",
+      p_invoice_number: "INV-001",
+      p_invoice_amount: 1_500_000,
+      p_invoice_date: "2026-12-01",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns");
+  });
+
+  it("No. Invoice dirapikan dari spasi di tepinya", async () => {
+    const { rpc } = setupForward();
+    await forwardToFinanceAction("camp-1", { ...INVOICE, invoiceNumber: "  INV-001  " });
+
+    expect(rpc).toHaveBeenCalledWith(
+      "forward_claim_to_finance",
+      expect.objectContaining({ p_invoice_number: "INV-001" })
+    );
+  });
+
+  it("semua akun Finance aktif mendapat notifikasi lonceng dan email berisi invoice", async () => {
+    setupForward();
+    await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_forwarded_to_finance",
+        recipientIds: ["rara"],
+        campaignId: "camp-1",
+        actorId: "meriana",
+        body: expect.stringContaining("INV-001"),
+      })
+    );
+    expect(sendClaimForwardedToFinanceEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: [{ id: "rara", email: "finance_admin@example.com", name: "Rara" }],
+        campaignId: "camp-1",
+        forwarderName: "Meriana",
+        invoiceNumber: "INV-001",
+        invoiceAmount: 1_500_000,
+        invoiceDate: "2026-12-01",
+        missingDocumentNames: ["Faktur Pajak"],
+      })
+    );
+    // Petugas Pusat tidak diberi tahu soal aksinya sendiri.
+    expect(sendClaimSentToPusatEmail).not.toHaveBeenCalled();
+  });
+
+  it("akun Pusat lain dan cabang pengirim ditolak", async () => {
+    for (const userId of ["pusat-lain", "cabang-1"]) {
+      const { rpc } = setupForward({ userId });
+      const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+      expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.forwardNotOfficer });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("admin boleh meneruskan atas nama Pusat", async () => {
+    const { rpc } = setupForward({
+      userId: "admin-1",
+      profile: { ...CABANG, role: "admin", distributor_id: null, region_id: null },
+    });
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith(
+      "forward_claim_to_finance",
+      expect.objectContaining({ p_actor_id: "admin-1" })
+    );
+  });
+
+  it("isian invoice yang belum lengkap ditolak sebelum menyentuh database", async () => {
+    const cases: [Partial<typeof INVOICE>, string][] = [
+      [{ invoiceNumber: "   " }, CLAIM_FLOW_MESSAGES.invoiceNumberRequired],
+      [{ invoiceAmount: 0 }, CLAIM_FLOW_MESSAGES.invoiceAmountInvalid],
+      [{ invoiceDate: "" }, CLAIM_FLOW_MESSAGES.invoiceDateRequired],
+      [{ invoiceDate: "2999-01-01" }, CLAIM_FLOW_MESSAGES.invoiceDateFuture],
+    ];
+    for (const [patch, message] of cases) {
+      const { rpc } = setupForward();
+      const result = await forwardToFinanceAction("camp-1", { ...INVOICE, ...patch });
+
+      expect(result).toEqual({ error: message });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Tanggal Invoice hari ini (WIB) diterima", async () => {
+    const { rpc } = setupForward();
+    const result = await forwardToFinanceAction("camp-1", {
+      ...INVOICE,
+      invoiceDate: todayInJakarta(),
+    });
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalled();
+  });
+
+  it("Surat Pengantar yang diwajibkan kategori tetapi belum ada filenya menolak penerusan", async () => {
+    const { rpc } = setupForward({ pusatDocument: { required: true, fileCount: 0 } });
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pusatDocumentMissing });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("kategori tanpa Surat Pengantar boleh diteruskan tanpa filenya", async () => {
+    setupForward({ pusatDocument: { required: false, fileCount: 0 } });
+    expect(await forwardToFinanceAction("camp-1", INVOICE)).toEqual({ success: true });
+  });
+
+  it("klaim yang tidak sedang Menunggu Pusat ditolak", async () => {
+    const { rpc } = setupForward({ campaign: { ...CAMPAIGN, status: "claim_submitted" } });
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.forwardStatusClosed });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("penolakan database diteruskan sebagai error, tanpa notifikasi", async () => {
+    setupForward({ rpcError: { message: "Surat Pengantar Klaim belum diunggah" } });
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ error: "Surat Pengantar Klaim belum diunggah" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("gagal menyimpan notifikasi atau mengirim email tidak menggagalkan penerusan", async () => {
+    setupForward();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(sendClaimForwardedToFinanceEmail).mockRejectedValueOnce(new Error("resend down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await forwardToFinanceAction("camp-1", INVOICE);
+
+    expect(result).toEqual({ success: true });
+    expect(sendClaimForwardedToFinanceEmail).toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 });

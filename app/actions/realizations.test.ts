@@ -1217,6 +1217,21 @@ describe("updateClaimAmountAction", () => {
     expect(result.error).toMatch(/nominal/i);
   });
 
+  it("klaim ber-invoice: nominal tidak dapat diubah cabang (angkanya Nilai Invoice dari Pusat)", async () => {
+    const { campaignsChain } = setupUpdateClaimAmountMocks({
+      campaign: {
+        id: "camp-1",
+        status: "claim_submitted",
+        distributor_id: "dist-co-1",
+        claim_submitted_by: "dist-1",
+        claim_invoice_realization_id: "real-1",
+      } as never,
+    });
+    const result = await updateClaimAmountAction("camp-1", 2_000_000);
+    expect(result.error).toMatch(/nilai invoice/i);
+    expect(campaignsChain.update).not.toHaveBeenCalled();
+  });
+
   it("returns error when campaign is not claim_submitted", async () => {
     setupUpdateClaimAmountMocks({ campaign: { id: "camp-1", status: "ongoing", distributor_id: "dist-co-1" } });
     const result = await updateClaimAmountAction("camp-1", 2_000_000);

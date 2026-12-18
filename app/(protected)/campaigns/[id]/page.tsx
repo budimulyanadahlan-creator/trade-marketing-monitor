@@ -73,6 +73,13 @@ export type ClaimDocument = {
  */
 export type PusatStageInfo = { applies: boolean; isOfficer: boolean };
 
+/**
+ * Invoice siklus klaim berjalan (Alur Klaim via Pusat Fase 3): baris realisasi
+ * yang ditulis saat klaim diteruskan ke Finance. null = klaim tanpa invoice
+ * (klaim lama dengan nominal ketikan cabang).
+ */
+export type ClaimInvoiceInfo = { number: string; amount: number; date: string };
+
 // Info budget AA untuk approver: dihitung server-side saat halaman dimuat.
 // Hanya dikirim ke client untuk role approver — angka sisa tidak boleh
 // sampai ke pengaju/distributor.
@@ -564,6 +571,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: checklistsRaw },
     appointedByDocType,
     pusatOfficerIdList,
+    claimInvoice,
   ] = await Promise.all([
     wantsItemVerifications
       ? supabase
@@ -607,6 +615,12 @@ export default async function CampaignDetailPage({ params }: Props) {
           distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
         }).catch(() => [] as string[])
       : Promise.resolve([] as string[]),
+    // Fase 3: invoice siklus klaim berjalan. Klien sistem — distributor tidak
+    // boleh membaca tabel realisasi lewat RLS, tetapi invoice ini ditulis
+    // Pusat perusahaannya sendiri dan SKP-nya sudah lolos RLS di atas.
+    campaign.claim_invoice_realization_id
+      ? fetchClaimInvoice(campaign.id, campaign.claim_invoice_realization_id).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const pusatStage: PusatStageInfo = {
     applies: claimFlowRoute(pusatOfficerIdList) === "pusat",
@@ -823,6 +837,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       userId={user.id}
       distributorAccess={distributorAccess}
       pusatStage={pusatStage}
+      claimInvoice={claimInvoice}
       nationalParent={nationalParent}
       nationalParentFiles={nationalParentFiles}
       claimOwnerName={claimOwnerName}
@@ -844,4 +859,20 @@ export default async function CampaignDetailPage({ params }: Props) {
       masterBudgets={masterBudgets ?? []}
     />
   );
+}
+
+/** Baris realisasi invoice klaim; null bila barisnya sudah dihapus. */
+async function fetchClaimInvoice(
+  campaignId: string,
+  realizationId: string
+): Promise<ClaimInvoiceInfo | null> {
+  const { data } = await createAdminClient()
+    .from("realizations")
+    .select("invoice_number, amount, realization_date")
+    .eq("id", realizationId)
+    .eq("campaign_id", campaignId)
+    .maybeSingle();
+  return data
+    ? { number: data.invoice_number, amount: data.amount, date: data.realization_date }
+    : null;
 }

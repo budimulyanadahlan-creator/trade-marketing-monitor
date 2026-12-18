@@ -62,8 +62,15 @@ import {
   type DistributorCampaignAccess,
 } from "@/lib/distributor-campaign-guard";
 import { specialDocumentWindowError } from "@/lib/claim-document-uploaders";
-import { SEND_TO_PUSAT_STATUSES } from "@/lib/claim-flow-route";
-import { sendToPusatAction } from "@/app/actions/claim-flow";
+import {
+  CLAIM_FLOW_MESSAGES,
+  CLAIM_INVOICE_ITEM_LABEL,
+  SEND_TO_PUSAT_STATUSES,
+  claimInvoiceError,
+  isPusatDocumentTypeName,
+  todayInJakarta,
+} from "@/lib/claim-flow-route";
+import { forwardToFinanceAction, sendToPusatAction } from "@/app/actions/claim-flow";
 import { BudgetProgress } from "@/components/budget-progress";
 import {
   addRealizationAction,
@@ -95,6 +102,7 @@ import type {
 import type {
   AABudgetInfo,
   ClaimDocument,
+  ClaimInvoiceInfo,
   ClaimItemVerificationInfo,
   MyChildClaimInfo,
   NationalChildClaimRow,
@@ -182,6 +190,11 @@ interface Props {
    * `isOfficer` = akun yang login termasuk petugas itu.
    */
   pusatStage: PusatStageInfo;
+  /**
+   * Invoice siklus klaim berjalan (Fase 3) — ditulis petugas Pusat saat
+   * meneruskan klaim. null = klaim tanpa invoice (nominal ketikan cabang).
+   */
+  claimInvoice: ClaimInvoiceInfo | null;
   /** Klaim turunan (SKP Nasional Fase 2): SKP induknya; null untuk SKP lain. */
   nationalParent: NationalParentInfo | null;
   /** Lampiran surat SKP induk, ditampilkan di klaim turunan. */
@@ -955,6 +968,7 @@ export function ClaimChecklistSection({
   documents,
   claimAmount,
   claimAmountVerification,
+  claimInvoice = null,
   canAct = true,
 }: {
   campaignId: string;
@@ -964,6 +978,11 @@ export function ClaimChecklistSection({
   documents: ClaimDocument[];
   claimAmount: number | null;
   claimAmountVerification: ClaimItemVerificationInfo | null;
+  /**
+   * Invoice Pusat (Fase 3): item nominal berlabel "Nilai Invoice" beserta No.
+   * dan Tanggal Invoice, dan cabang tidak mengubah angkanya.
+   */
+  claimInvoice?: ClaimInvoiceInfo | null;
   /**
    * false = distributor hanya lihat (Pusat induk → SKP anak perusahaan).
    * Baris dokumen terkunci tetap aktif bagi pengunggah khususnya
@@ -1238,16 +1257,25 @@ export function ClaimChecklistSection({
           // Phase 3 (Loop Revisi): distributor edits the nominal in place
           // instead of the plain read-only figure, but only while finance
           // has it marked revision_requested.
+          // Klaim ber-invoice: angkanya milik Pusat (baris realisasi), cabang
+          // tidak mengubahnya (server menolak juga).
           const canEditAmount =
             canActAsDistributor &&
+            !claimInvoice &&
             campaignStatus === "claim_submitted" &&
             claimAmountVerification.status === "revision_requested";
+          const amountItemLabel = claimInvoice ? CLAIM_INVOICE_ITEM_LABEL : "Nominal Klaim";
 
           return (
             <div className="rounded-lg border border-white/8 px-4 py-3">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex-1 min-w-0">
-                  <span className="text-sm text-slate-200">Nominal Klaim</span>
+                  <span className="text-sm text-slate-200">{amountItemLabel}</span>
+                  {claimInvoice && (
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      No. Invoice {claimInvoice.number} · Tanggal {formatDate(claimInvoice.date)}
+                    </p>
+                  )}
                   <div className="mt-1">
                     {canEditAmount ? (
                       <ClaimAmountEditor campaignId={campaignId} claimAmount={claimAmount} />
@@ -1263,7 +1291,7 @@ export function ClaimChecklistSection({
                 <ClaimItemVerificationControls
                   campaignId={campaignId}
                   itemId={claimAmountVerification.id}
-                  itemLabel="Nominal Klaim"
+                  itemLabel={amountItemLabel}
                   verification={claimAmountVerification}
                   canVerify={canVerifyItems}
                 />
@@ -1740,6 +1768,154 @@ function SendToPusatDialog({
 }
 
 // ============================================================
+// Teruskan ke Finance Dialog (Alur Klaim via Pusat Fase 3)
+//
+// Petugas Pusat mengisi No. / Nilai / Tanggal Invoice. Surat Pengantar Klaim
+// yang diwajibkan kategori tetapi belum ada filenya memblokir; dokumen cabang
+// yang kurang hanya peringatan. Server memeriksa ulang (forwardToFinanceError
+// + fungsi forward_claim_to_finance).
+// ============================================================
+
+function ForwardToFinanceDialog({
+  campaignId,
+  missingBranchDocs,
+  pusatDocumentMissing,
+  open,
+  onOpenChange,
+}: {
+  campaignId: string;
+  /** Dokumen wajib cabang yang belum ada filenya (peringatan). */
+  missingBranchDocs: string[];
+  /** Surat Pengantar Klaim diwajibkan kategori tetapi belum diunggah (pemblokir). */
+  pusatDocumentMissing: boolean;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [amount, setAmount] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState("");
+  const [isPending, startTransition] = useTransition();
+  const today = todayInJakarta();
+  const parsedAmount = Number(amount || "0");
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const invalid = claimInvoiceError(
+      { number: invoiceNumber, amount: parsedAmount, date: invoiceDate },
+      today
+    );
+    if (invalid) {
+      toast.error(invalid);
+      return;
+    }
+
+    startTransition(async () => {
+      const result = await forwardToFinanceAction(campaignId, {
+        invoiceNumber: invoiceNumber.trim(),
+        invoiceAmount: parsedAmount,
+        invoiceDate,
+      });
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Klaim diteruskan ke Finance");
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Teruskan Klaim ke Finance</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-slate-300">
+            Isi invoice yang ditagihkan untuk SKP ini. Nilai Invoice menjadi nominal klaim yang
+            diverifikasi Finance.
+          </p>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="forward-invoice-number">No. Invoice</Label>
+            <Input
+              id="forward-invoice-number"
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+              maxLength={100}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="forward-invoice-amount">Nilai Invoice (IDR)</Label>
+            <Input
+              id="forward-invoice-amount"
+              inputMode="numeric"
+              placeholder="contoh: 5000000"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ""))}
+              required
+            />
+            {amount && <p className="text-xs text-slate-400">{formatIDR(parsedAmount)}</p>}
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="forward-invoice-date">Tanggal Invoice</Label>
+            <Input
+              id="forward-invoice-date"
+              type="date"
+              max={today}
+              value={invoiceDate}
+              onChange={(e) => setInvoiceDate(e.target.value)}
+              required
+            />
+          </div>
+
+          {pusatDocumentMissing && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5">
+              <p className="flex items-start gap-2 text-xs font-medium text-rose-200">
+                <TriangleAlert className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
+                {CLAIM_FLOW_MESSAGES.pusatDocumentMissing}
+              </p>
+            </div>
+          )}
+          {missingBranchDocs.length > 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+              <p className="flex items-center gap-2 text-xs font-medium text-amber-200">
+                <TriangleAlert className="h-3.5 w-3.5 flex-shrink-0" />
+                {missingBranchDocs.length} dokumen wajib cabang belum diunggah
+              </p>
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-amber-300/90">
+                {missingBranchDocs.map((name) => (
+                  <li key={name}>{name}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-amber-300/80">
+                Anda tetap bisa meneruskan; Finance akan melihat dokumen ini belum ada.
+              </p>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={isPending}
+            >
+              Batal
+            </Button>
+            <Button type="submit" disabled={isPending || pusatDocumentMissing}>
+              {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              {missingBranchDocs.length > 0 ? "Tetap teruskan" : "Teruskan ke Finance"}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
 // Realizations Section
 // ============================================================
 
@@ -2094,6 +2270,7 @@ const claimEventIconMap: Record<string, React.ReactNode> = {
   item_revision_requested: <TriangleAlert className="h-3.5 w-3.5 text-amber-400" />,
   holder_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
   sent_to_pusat: <Send className="h-3.5 w-3.5 text-yellow-400" />,
+  forwarded_to_finance: <Send className="h-3.5 w-3.5 text-blue-400" />,
   child_cancelled: <XCircle className="h-3.5 w-3.5 text-rose-400" />,
   owner_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
 };
@@ -2107,6 +2284,7 @@ const claimEventLabelMap: Record<string, string> = {
   item_revision_requested: "Revisi Diminta",
   holder_transferred: "Pemegang Klaim Dialihkan",
   sent_to_pusat: "Dikirim ke Pusat",
+  forwarded_to_finance: "Diteruskan ke Finance",
   child_cancelled: "Klaim Dibatalkan",
   owner_transferred: "Kepemilikan Klaim Dialihkan",
 };
@@ -2147,6 +2325,13 @@ function ClaimHistorySection({ events }: { events: ClaimEventWithActor[] }) {
               {entry.action === "submitted" && entry.claim_amount != null && (
                 <p className="mt-1 text-sm text-slate-400">
                   Nominal klaim: {formatIDR(entry.claim_amount)}
+                </p>
+              )}
+              {entry.action === "forwarded_to_finance" && (
+                <p className="mt-1 text-sm text-slate-400">
+                  {entry.claim_amount != null ? `Nilai Invoice: ${formatIDR(entry.claim_amount)}` : ""}
+                  {entry.claim_amount != null && entry.note ? " · " : ""}
+                  {entry.note ?? ""}
                 </p>
               )}
               {(entry.action === "item_accepted" || entry.action === "item_revision_requested") && (
@@ -2674,6 +2859,7 @@ export function CampaignDetailClient({
   userId,
   distributorAccess,
   pusatStage,
+  claimInvoice,
   nationalParent,
   nationalParentFiles,
   claimOwnerName,
@@ -2834,6 +3020,18 @@ export function CampaignDetailClient({
     .filter((d) => d.files.length === 0 && !d.specialUpload?.locked)
     .map((d) => d.name);
   const isAtPusat = campaign.status === "pusat_review";
+  // Fase 3: petugas Pusat efektif (atau admin) mengisi invoice dan meneruskan
+  // klaim ke Finance. Akun Pusat lain tidak melihat tombolnya. Server
+  // memeriksa ulang (forwardToFinanceError + fungsi forward_claim_to_finance).
+  const canForwardToFinance = isAtPusat && (pusatStage.isOfficer || isAdminOrSuperadmin);
+  // Surat Pengantar Klaim ada di daftar dokumen = kategori mewajibkannya.
+  const pusatDocumentMissing = claimDocuments.some(
+    (d) => isPusatDocumentTypeName(d.name) && d.files.length === 0
+  );
+  const forwardMissingBranchDocs = claimDocuments
+    .filter((d) => d.files.length === 0 && !isPusatDocumentTypeName(d.name))
+    .map((d) => d.name);
+  const [forwardOpen, setForwardOpen] = useState(false);
 
   const canSubmitKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
@@ -3299,20 +3497,37 @@ export function CampaignDetailClient({
       {isAtPusat && (
         <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 px-5 py-3 flex items-start gap-3">
           <Clock className="h-4 w-4 text-yellow-300 mt-0.5 flex-shrink-0" />
-          <div>
+          <div className="flex-1 min-w-0">
             <p className="text-sm font-medium text-yellow-200">
               Menunggu Pusat
               {claimHolderName ? ` — dikirim oleh ${claimHolderName}` : ""}
             </p>
             <p className="text-xs text-yellow-300/80 mt-0.5">
               {pusatStage.isOfficer
-                ? "Klaim ini menunggu Anda. Dokumen cabang terkunci selama klaim di tahap Pusat; Surat Pengantar Klaim dapat Anda unggah di checklist dokumen di bawah."
+                ? "Klaim ini menunggu Anda. Unggah Surat Pengantar Klaim di checklist dokumen di bawah, lalu isi invoice dan teruskan ke Finance. Dokumen cabang terkunci selama klaim di tahap Pusat."
+                : isAdminOrSuperadmin
+                  ? "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Sebagai admin Anda dapat meneruskannya atas nama Pusat."
                 : userRole === "distributor"
                   ? "Klaim sudah dikirim ke Pusat. Dokumen klaim tidak dapat diubah sampai Pusat meneruskannya ke Finance atau mengembalikannya."
                   : "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Belum ada yang perlu dikerjakan di tahap ini."}
             </p>
           </div>
+          {canForwardToFinance && (
+            <Button size="sm" className="flex-shrink-0" onClick={() => setForwardOpen(true)}>
+              <Send className="h-4 w-4" />
+              Teruskan ke Finance
+            </Button>
+          )}
         </div>
+      )}
+      {canForwardToFinance && (
+        <ForwardToFinanceDialog
+          campaignId={campaign.id}
+          missingBranchDocs={forwardMissingBranchDocs}
+          pusatDocumentMissing={pusatDocumentMissing}
+          open={forwardOpen}
+          onOpenChange={setForwardOpen}
+        />
       )}
 
       {/* SKP Number & AA Reference */}
@@ -3534,9 +3749,15 @@ export function CampaignDetailClient({
               value={formatIDR(campaign.actual_spent)}
             />
           )}
+          {claimInvoice && (
+            <DetailRow
+              label="Invoice"
+              value={`${claimInvoice.number} · ${formatDate(claimInvoice.date)}`}
+            />
+          )}
           {campaign.claim_amount != null && (
             <DetailRow
-              label="Nominal Klaim"
+              label={claimInvoice ? CLAIM_INVOICE_ITEM_LABEL : "Nominal Klaim"}
               value={
                 <span className="font-semibold text-amber-400">
                   {formatIDR(campaign.claim_amount)}
@@ -3616,6 +3837,7 @@ export function CampaignDetailClient({
           documents={claimDocuments}
           claimAmount={campaign.claim_amount}
           claimAmountVerification={claimAmountVerification}
+          claimInvoice={claimInvoice}
           canAct={distributorCanAct && !holderLocked}
         />
       )}

@@ -2,23 +2,29 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
-import { sendClaimSentToPusatEmail } from "@/lib/email";
+import { sendClaimForwardedToFinanceEmail, sendClaimSentToPusatEmail } from "@/lib/email";
 import { distributorClaimActionError } from "@/lib/distributor-campaign-guard";
-import { sendToPusatError } from "@/lib/claim-flow-route";
+import { forwardToFinanceError, sendToPusatError, todayInJakarta } from "@/lib/claim-flow-route";
 import {
+  fetchActiveFinanceIds,
   fetchMissingClaimDocumentNames,
+  fetchPusatDocumentStatus,
   fetchPusatOfficerIds,
   fetchUserRecipients,
 } from "@/lib/claim-flow-route-data";
-import { buildClaimSentToPusatNotification, insertNotifications } from "@/lib/notifications";
+import {
+  buildClaimForwardedToFinanceNotification,
+  buildClaimSentToPusatNotification,
+  insertNotifications,
+} from "@/lib/notifications";
 import type { DistributorScope } from "@/types/database";
 
 /**
  * Aksi alur klaim via Pusat (plans/plan-alur-klaim-via-pusat.md).
  *
  * Aturannya di lib/claim-flow-route.ts; perpindahan statusnya dijalankan
- * fungsi database berhak layanan (migrasi 089) yang memeriksa ulang aturan
- * yang sama — distributor tidak punya policy UPDATE untuk perpindahan ini.
+ * fungsi database berhak layanan (migrasi 089, 090) yang memeriksa ulang
+ * aturan yang sama — distributor tidak punya policy UPDATE untuk perpindahan ini.
  */
 
 type ActionResult = { error?: string; success?: boolean };
@@ -180,6 +186,166 @@ async function notifySentToPusat(
     distributorName: campaign.distributor?.name ?? null,
     regionName: campaign.region?.name ?? null,
     senderName: opts.senderName,
+    missingDocumentNames,
+  });
+}
+
+// ============================================================
+// TERUSKAN KE FINANCE (Fase 3) — Menunggu Pusat → Klaim Diajukan
+// ============================================================
+
+export type ForwardToFinanceInput = {
+  invoiceNumber: string;
+  invoiceAmount: number;
+  /** "YYYY-MM-DD". */
+  invoiceDate: string;
+};
+
+/**
+ * Petugas Pusat efektif (atau admin) meneruskan klaim ke Finance dengan
+ * No. / Nilai / Tanggal Invoice. Fungsi database forward_claim_to_finance
+ * (migrasi 090) menyimpan invoice sebagai baris realisasi, mengisi
+ * claim_amount, memindah status, membuat item verifikasi, dan mencatat
+ * riwayat dalam satu transaksi. Dokumen cabang yang kurang tidak memblokir.
+ */
+export async function forwardToFinanceAction(
+  campaignId: string,
+  input: ForwardToFinanceInput
+): Promise<ActionResult> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: "Unauthorized" };
+
+    const { data: profile } = await supabase
+      .from("users")
+      .select("role, is_active, full_name")
+      .eq("id", user.id)
+      .single();
+    if (!profile?.is_active) return { error: "Akun tidak aktif" };
+
+    // RLS membatasi ke SKP yang boleh dilihat akun ini.
+    const { data: campaignRaw } = await supabase
+      .from("campaigns")
+      .select(
+        "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+      )
+      .eq("id", campaignId)
+      .single();
+    if (!campaignRaw) return { error: "SKP tidak ditemukan" };
+    const campaign = campaignRaw as unknown as CampaignForSend;
+
+    const invoice = {
+      number: typeof input?.invoiceNumber === "string" ? input.invoiceNumber.trim() : "",
+      amount: Number(input?.invoiceAmount),
+      date: typeof input?.invoiceDate === "string" ? input.invoiceDate : "",
+    };
+
+    const admin = createAdminClient();
+    const [officerIds, pusatDocument] = await Promise.all([
+      fetchPusatOfficerIds(admin, {
+        distributor_id: campaign.distributor_id ?? null,
+        distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+      }),
+      fetchPusatDocumentStatus(admin, campaignId, campaign.promotion_category_id),
+    ]);
+
+    const error = forwardToFinanceError({
+      actor: { id: user.id, role: profile.role },
+      campaign: { status: campaign.status },
+      officerIds,
+      invoice,
+      today: todayInJakarta(),
+      pusatDocument,
+    });
+    if (error) return { error };
+
+    const { error: rpcError } = await admin.rpc("forward_claim_to_finance", {
+      p_campaign_id: campaignId,
+      p_actor_id: user.id,
+      p_invoice_number: invoice.number,
+      p_invoice_amount: invoice.amount,
+      p_invoice_date: invoice.date,
+    });
+    if (rpcError) return { error: rpcError.message };
+
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath("/campaigns");
+
+    // Best-effort: klaim sudah diteruskan; gagal memberi tahu tidak membatalkannya.
+    try {
+      await notifyForwardedToFinance(admin, {
+        campaign,
+        actorId: user.id,
+        forwarderName: profile.full_name ?? null,
+        invoice: { number: invoice.number, amount: invoice.amount, date: invoice.date },
+      });
+    } catch (notifyErr) {
+      console.error("[forwardToFinanceAction] Notification error:", notifyErr);
+    }
+
+    return { success: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
+
+/**
+ * Lonceng (+ pop-up realtime) dan email ke semua akun Finance aktif. Dua
+ * langkah ini saling lepas: gagal satu tidak membatalkan yang lain.
+ */
+async function notifyForwardedToFinance(
+  admin: ReturnType<typeof createAdminClient>,
+  opts: {
+    campaign: CampaignForSend;
+    actorId: string;
+    forwarderName: string | null;
+    invoice: { number: string; amount: number; date: string };
+  }
+) {
+  const { campaign, invoice } = opts;
+  const recipientIds = (await fetchActiveFinanceIds(admin)).filter((id) => id !== opts.actorId);
+  if (recipientIds.length === 0) return;
+
+  try {
+    await insertNotifications(admin, {
+      ...buildClaimForwardedToFinanceNotification({
+        skpNumber: campaign.skp_number,
+        campaignName: campaign.name,
+        forwarderName: opts.forwarderName,
+        invoiceNumber: invoice.number,
+        invoiceAmount: invoice.amount,
+      }),
+      recipientIds,
+      campaignId: campaign.id,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[notifyForwardedToFinance] notifications insert error:", notifErr);
+  }
+
+  const to = await fetchUserRecipients(admin, recipientIds);
+  if (to.length === 0) return;
+
+  const missingDocumentNames = await fetchMissingClaimDocumentNames(
+    admin,
+    campaign.id,
+    campaign.promotion_category_id
+  ).catch(() => [] as string[]);
+
+  await sendClaimForwardedToFinanceEmail({
+    to,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    skpNumber: campaign.skp_number,
+    distributorName: campaign.distributor?.name ?? null,
+    regionName: campaign.region?.name ?? null,
+    forwarderName: opts.forwarderName,
+    invoiceNumber: invoice.number,
+    invoiceAmount: invoice.amount,
+    invoiceDate: invoice.date,
     missingDocumentNames,
   });
 }

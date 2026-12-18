@@ -15,6 +15,7 @@ import {
   sendClaimApprovedEmail,
   sendClaimHolderTransferredEmail,
   sendClaimSentToPusatEmail,
+  sendClaimForwardedToFinanceEmail,
 } from "./email";
 
 describe("sendSkpPendingDigestEmail", () => {
@@ -477,5 +478,73 @@ describe("sendClaimSentToPusatEmail", () => {
     const html = mockSend.mock.calls[0][0].html as string;
     expect(html).not.toContain("<b>Handoko</b>");
     expect(html).toContain("&lt;b&gt;Handoko&lt;/b&gt;");
+  });
+});
+
+describe("sendClaimForwardedToFinanceEmail", () => {
+  const originalEnv = process.env;
+
+  const opts = {
+    to: [{ email: "finance_admin@example.com", name: "Rara" }],
+    campaignName: "Promo Lebaran",
+    campaignId: "camp-1",
+    skpNumber: "0012/WWI/12/2026",
+    distributorName: "Esham Dima Mandiri",
+    regionName: "Jakarta",
+    forwarderName: "Meriana",
+    invoiceNumber: "INV-001",
+    invoiceAmount: 1_500_000,
+    invoiceDate: "2026-12-01",
+    missingDocumentNames: ["Faktur Pajak"],
+  };
+
+  beforeEach(() => {
+    mockSend.mockReset();
+    mockSend.mockResolvedValue({ data: { id: "email-1" }, error: null });
+    process.env = {
+      ...originalEnv,
+      RESEND_API_KEY: "re_test_key",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
+    };
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
+    await sendClaimForwardedToFinanceEmail(opts);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim ke Finance walau SKP_EMAIL_ENABLED mati", async () => {
+    delete process.env.SKP_EMAIL_ENABLED;
+    await sendClaimForwardedToFinanceEmail(opts);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "finance_admin@example.com",
+        subject: "[Klaim Diajukan] Promo Lebaran",
+      })
+    );
+  });
+
+  it("memuat No., Nilai, dan Tanggal Invoice, penerus, serta dokumen yang belum ada", async () => {
+    await sendClaimForwardedToFinanceEmail(opts);
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).toContain("INV-001");
+    expect(html).toContain("1.500.000");
+    expect(html).toContain("1 Desember 2026");
+    expect(html).toContain("Meriana");
+    expect(html).toContain("Faktur Pajak");
+  });
+
+  it("No. Invoice dari pengguna di-escape", async () => {
+    await sendClaimForwardedToFinanceEmail({ ...opts, invoiceNumber: "<i>INV</i>" });
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).not.toContain("<i>INV</i>");
+    expect(html).toContain("&lt;i&gt;INV&lt;/i&gt;");
   });
 });

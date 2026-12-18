@@ -14,10 +14,12 @@
  *
  * Fase 2: Kirim ke Pusat (Disetujui / Berjalan / Dibayar → Menunggu Pusat)
  * dan kunci dokumen cabang selama Menunggu Pusat.
+ * Fase 3: Teruskan ke Finance (Menunggu Pusat → Klaim Diajukan) dengan
+ * No. / Nilai / Tanggal Invoice dari petugas Pusat.
  *
- * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids dan
- * send_claim_to_pusat, serta trigger campaigns_guard_pusat_review
- * (migrasi 089).
+ * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
+ * send_claim_to_pusat, dan forward_claim_to_finance, serta trigger
+ * campaigns_guard_pusat_review (migrasi 089, 090).
  */
 
 import {
@@ -46,6 +48,14 @@ export const CLAIM_FLOW_MESSAGES = {
     "Klaim hanya dapat dikirim ke Pusat saat SKP berstatus Disetujui, Berjalan, atau Dibayar",
   branchLocked:
     "Klaim sedang menunggu Pusat — dokumen tidak dapat diubah sampai Pusat meneruskan atau mengembalikannya",
+  forwardNotOfficer: "Hanya petugas Pusat atau admin yang dapat meneruskan klaim ke Finance",
+  forwardStatusClosed: "Hanya klaim berstatus Menunggu Pusat yang dapat diteruskan ke Finance",
+  invoiceNumberRequired: "No. Invoice harus diisi",
+  invoiceAmountInvalid: "Nilai Invoice harus lebih dari 0",
+  invoiceDateRequired: "Tanggal Invoice harus diisi",
+  invoiceDateFuture: "Tanggal Invoice tidak boleh lebih dari hari ini",
+  pusatDocumentMissing:
+    "Surat Pengantar Klaim belum diunggah — unggah dulu sebelum meneruskan ke Finance",
 } as const;
 
 /** ID akun petugas Pusat efektif sebuah SKP. */
@@ -90,6 +100,81 @@ export function sendToPusatError(input: {
   if (!SEND_TO_PUSAT_STATUSES.includes(campaign.status)) return m.sendStatusClosed;
   return null;
 }
+
+// ============================================================
+// Invoice Pusat + Teruskan ke Finance (Fase 3)
+// ============================================================
+
+/** Isian invoice. `date` = "YYYY-MM-DD". */
+export type ClaimInvoiceInput = {
+  number: string | null | undefined;
+  amount: number | null | undefined;
+  date: string | null | undefined;
+};
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Tanggal hari ini (WIB) sebagai "YYYY-MM-DD" — batas atas Tanggal Invoice. */
+export function todayInJakarta(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(now);
+}
+
+/**
+ * Pesan penolakan isian invoice, atau null jika lengkap: No. Invoice terisi,
+ * Nilai Invoice bilangan bulat > 0, Tanggal Invoice terisi dan tidak melewati
+ * `today` ("YYYY-MM-DD", WIB).
+ */
+export function claimInvoiceError(invoice: ClaimInvoiceInput, today: string): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  if (!invoice.number || !invoice.number.trim()) return m.invoiceNumberRequired;
+  if (
+    typeof invoice.amount !== "number" ||
+    !Number.isSafeInteger(invoice.amount) ||
+    invoice.amount <= 0
+  ) {
+    return m.invoiceAmountInvalid;
+  }
+  if (!invoice.date || !ISO_DATE.test(invoice.date) || Number.isNaN(Date.parse(invoice.date))) {
+    return m.invoiceDateRequired;
+  }
+  if (invoice.date > today) return m.invoiceDateFuture;
+  return null;
+}
+
+/**
+ * Pesan penolakan Teruskan ke Finance, atau null jika boleh.
+ *
+ * `pusatDocument` = keadaan Surat Pengantar Klaim pada SKP ini: `required`
+ * bila kategori promosinya mencantumkan dokumen itu di syarat klaim. File
+ * hanya wajib bila `required`. Dokumen cabang yang kurang tidak diperiksa di
+ * sini — itu hanya peringatan.
+ */
+export function forwardToFinanceError(input: {
+  actor: { id: string; role: string };
+  campaign: { status: string };
+  officerIds: string[];
+  invoice: ClaimInvoiceInput;
+  today: string;
+  pusatDocument: { required: boolean; fileCount: number };
+}): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  const { actor } = input;
+  if (!isAdminRole(actor.role) && !input.officerIds.includes(actor.id)) return m.forwardNotOfficer;
+  if (input.campaign.status !== "pusat_review") return m.forwardStatusClosed;
+  const invoiceError = claimInvoiceError(input.invoice, input.today);
+  if (invoiceError) return invoiceError;
+  if (input.pusatDocument.required && input.pusatDocument.fileCount === 0) {
+    return m.pusatDocumentMissing;
+  }
+  return null;
+}
+
+/**
+ * Label item nominal pada verifikasi: klaim yang membawa invoice (masuk lewat
+ * Teruskan ke Finance) menampilkan "Nilai Invoice"; klaim lama dengan nominal
+ * ketikan cabang tetap "Nominal Klaim".
+ */
+export const CLAIM_INVOICE_ITEM_LABEL = "Nilai Invoice";
 
 /**
  * Pesan penolakan upload / hapus dokumen CABANG selama Menunggu Pusat, atau

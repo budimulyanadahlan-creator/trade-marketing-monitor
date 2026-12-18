@@ -320,3 +320,54 @@ describe("ClaimChecklistSection — verifikasi Finance atas item terkunci", () =
     expect(screen.getByText("menunggu Pusat")).toBeTruthy();
   });
 });
+
+describe("ClaimChecklistSection — Nilai Invoice (Alur Klaim via Pusat Fase 3)", () => {
+  const amountItem = (status: "pending" | "revision_requested") => ({
+    id: "item-amount",
+    status,
+    note: status === "revision_requested" ? "Tidak sesuai invoice" : null,
+    actorName: null,
+    decidedAt: null,
+  });
+  const forRole = (
+    userRole: "finance" | "distributor",
+    status: "pending" | "revision_requested",
+    withInvoice = true
+  ) => (
+    <ClaimChecklistSection
+      campaignId="camp-1"
+      campaignStatus="claim_submitted"
+      userRole={userRole}
+      userId="user-1"
+      documents={[]}
+      claimAmount={1_500_000}
+      claimAmountVerification={amountItem(status)}
+      claimInvoice={
+        withInvoice ? { number: "INV-001", amount: 1_500_000, date: "2026-12-01" } : null
+      }
+    />
+  );
+
+  it("Finance melihat item nominal sebagai Nilai Invoice beserta No. dan Tanggal Invoice", () => {
+    render(forRole("finance", "pending"));
+    expect(screen.getByText("Nilai Invoice")).toBeTruthy();
+    expect(screen.queryByText("Nominal Klaim")).toBeNull();
+    expect(screen.getByText(/No\. Invoice INV-001/)).toBeTruthy();
+    expect(screen.getByText(/1 Des 2026/)).toBeTruthy();
+    // Accept dan Revisi tetap tersedia.
+    expect(screen.getByText("Terima")).toBeTruthy();
+    expect(screen.getByText("Minta Revisi")).toBeTruthy();
+  });
+
+  it("klaim tanpa invoice tetap berlabel Nominal Klaim", () => {
+    render(forRole("finance", "pending", false));
+    expect(screen.getByText("Nominal Klaim")).toBeTruthy();
+    expect(screen.queryByText("Nilai Invoice")).toBeNull();
+  });
+
+  it("cabang tidak mendapat penyunting nominal untuk klaim ber-invoice walau diminta revisi", () => {
+    render(forRole("distributor", "revision_requested"));
+    expect(screen.queryByText("Edit Nominal")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+});

@@ -1259,3 +1259,73 @@ export async function sendClaimSentToPusatEmail(opts: ClaimSentToPusatEmailOptio
     console.error("[Email] Some claim-sent-to-Pusat emails failed to send:", failed);
   }
 }
+
+export interface ClaimForwardedToFinanceEmailOptions {
+  to: { email: string; name: string }[];
+  campaignName: string;
+  campaignId: string;
+  skpNumber?: string | null;
+  distributorName?: string | null;
+  regionName?: string | null;
+  /** Petugas Pusat (atau admin) yang menekan Teruskan ke Finance. */
+  forwarderName?: string | null;
+  invoiceNumber: string;
+  invoiceAmount: number;
+  /** "YYYY-MM-DD". */
+  invoiceDate: string;
+  /** Dokumen wajib cabang yang belum ada filenya saat diteruskan. */
+  missingDocumentNames?: string[];
+}
+
+/** Petugas Pusat meneruskan klaim → semua akun Finance aktif (Fase 3). */
+export async function sendClaimForwardedToFinanceEmail(opts: ClaimForwardedToFinanceEmailOptions) {
+  if (!claimFlowEmailReady("claim forwarded to Finance")) return;
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+  const missing = opts.missingDocumentNames ?? [];
+  const amountFormatted = new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0,
+  }).format(opts.invoiceAmount);
+  // Tanggal kalender, bukan saat — diformat di UTC supaya tidak bergeser hari.
+  const dateFormatted = new Date(`${opts.invoiceDate}T00:00:00Z`).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[Klaim Diajukan] ${opts.campaignName}`,
+        html: buildClaimFlowHtml({
+          recipientName: name,
+          heading: "Klaim Siap Diverifikasi",
+          intro:
+            "Pusat distributor meneruskan klaim SKP berikut ke Finance. Klaim menunggu verifikasi dokumen dan Nilai Invoice.",
+          rows: [
+            ["Nama Campaign", opts.campaignName],
+            ["No. SKP", opts.skpNumber],
+            ["Perusahaan", opts.distributorName],
+            ["Region", opts.regionName],
+            ["No. Invoice", opts.invoiceNumber],
+            ["Nilai Invoice", amountFormatted],
+            ["Tanggal Invoice", dateFormatted],
+            ["Diteruskan oleh", opts.forwarderName],
+            ["Dokumen belum ada", missing.length > 0 ? missing.join(", ") : null],
+          ],
+          campaignUrl,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some claim-forwarded-to-Finance emails failed to send:", failed);
+  }
+}

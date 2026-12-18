@@ -2,7 +2,10 @@ import { describe, it, expect } from "vitest";
 import {
   CLAIM_FLOW_MESSAGES,
   claimFlowRoute,
+  claimInvoiceError,
+  forwardToFinanceError,
   isPusatDocumentTypeName,
+  todayInJakarta,
   pusatOfficerIds,
   pusatReviewBranchLockError,
   pusatWorklistPriority,
@@ -123,6 +126,119 @@ describe("sendToPusatError", () => {
           : CLAIM_FLOW_MESSAGES.sendStatusClosed
       );
     }
+  });
+});
+
+describe("todayInJakarta", () => {
+  it("memakai tanggal WIB, bukan UTC", () => {
+    // 18 Des 23:30 UTC = 19 Des 06:30 WIB
+    expect(todayInJakarta(new Date("2026-12-18T23:30:00Z"))).toBe("2026-12-19");
+    expect(todayInJakarta(new Date("2026-12-18T10:00:00Z"))).toBe("2026-12-18");
+  });
+});
+
+describe("claimInvoiceError", () => {
+  const today = "2026-12-18";
+  const ok = { number: "INV-001", amount: 1_500_000, date: "2026-12-17" };
+
+  it("isian lengkap diterima, termasuk tanggal hari ini", () => {
+    expect(claimInvoiceError(ok, today)).toBeNull();
+    expect(claimInvoiceError({ ...ok, date: today }, today)).toBeNull();
+  });
+
+  it("No. Invoice kosong atau hanya spasi ditolak", () => {
+    for (const number of ["", "   ", null, undefined]) {
+      expect(claimInvoiceError({ ...ok, number }, today)).toBe(
+        CLAIM_FLOW_MESSAGES.invoiceNumberRequired
+      );
+    }
+  });
+
+  it("Nilai Invoice harus bilangan bulat lebih dari 0", () => {
+    for (const amount of [0, -1, 1.5, Number.NaN, null, undefined]) {
+      expect(claimInvoiceError({ ...ok, amount }, today)).toBe(
+        CLAIM_FLOW_MESSAGES.invoiceAmountInvalid
+      );
+    }
+  });
+
+  it("Tanggal Invoice kosong atau tidak valid ditolak", () => {
+    for (const date of ["", null, undefined, "17-12-2026", "2026-13-40"]) {
+      expect(claimInvoiceError({ ...ok, date }, today)).toBe(
+        CLAIM_FLOW_MESSAGES.invoiceDateRequired
+      );
+    }
+  });
+
+  it("Tanggal Invoice setelah hari ini ditolak", () => {
+    expect(claimInvoiceError({ ...ok, date: "2026-12-19" }, today)).toBe(
+      CLAIM_FLOW_MESSAGES.invoiceDateFuture
+    );
+  });
+});
+
+describe("forwardToFinanceError", () => {
+  const base = {
+    actor: { id: "meriana", role: "distributor" },
+    campaign: { status: "pusat_review" },
+    officerIds: ["meriana"],
+    invoice: { number: "INV-001", amount: 1_500_000, date: "2026-12-17" },
+    today: "2026-12-18",
+    pusatDocument: { required: true, fileCount: 1 },
+  };
+
+  it("petugas Pusat efektif meneruskan klaim Menunggu Pusat", () => {
+    expect(forwardToFinanceError(base)).toBeNull();
+  });
+
+  it("admin dan superadmin boleh walaupun bukan petugas Pusat", () => {
+    for (const role of ["admin", "superadmin"]) {
+      expect(forwardToFinanceError({ ...base, actor: { id: "adm", role } })).toBeNull();
+    }
+  });
+
+  it("akun Pusat lain, cabang pengirim, dan Finance ditolak", () => {
+    for (const actor of [
+      { id: "pusat-lain", role: "distributor" },
+      { id: "handoko", role: "distributor" },
+      { id: "rara", role: "finance" },
+    ]) {
+      expect(forwardToFinanceError({ ...base, actor })).toBe(
+        CLAIM_FLOW_MESSAGES.forwardNotOfficer
+      );
+    }
+  });
+
+  it("hanya dari Menunggu Pusat", () => {
+    for (const status of ["approved", "ongoing", "claim_submitted", "claim_verified", "paid"]) {
+      expect(forwardToFinanceError({ ...base, campaign: { status } })).toBe(
+        CLAIM_FLOW_MESSAGES.forwardStatusClosed
+      );
+    }
+  });
+
+  it("isian invoice yang belum lengkap menolak penerusan", () => {
+    expect(
+      forwardToFinanceError({ ...base, invoice: { ...base.invoice, number: " " } })
+    ).toBe(CLAIM_FLOW_MESSAGES.invoiceNumberRequired);
+    expect(forwardToFinanceError({ ...base, invoice: { ...base.invoice, amount: 0 } })).toBe(
+      CLAIM_FLOW_MESSAGES.invoiceAmountInvalid
+    );
+    expect(forwardToFinanceError({ ...base, invoice: { ...base.invoice, date: "" } })).toBe(
+      CLAIM_FLOW_MESSAGES.invoiceDateRequired
+    );
+  });
+
+  it("Surat Pengantar wajib ada filenya bila kategori mewajibkannya", () => {
+    expect(
+      forwardToFinanceError({ ...base, pusatDocument: { required: true, fileCount: 0 } })
+    ).toBe(CLAIM_FLOW_MESSAGES.pusatDocumentMissing);
+  });
+
+  it("kategori yang tidak mewajibkan Surat Pengantar boleh diteruskan tanpa filenya", () => {
+    expect(
+      forwardToFinanceError({ ...base, pusatDocument: { required: false, fileCount: 0 } })
+    ).toBeNull();
   });
 });
 

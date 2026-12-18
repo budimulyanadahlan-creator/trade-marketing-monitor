@@ -6,6 +6,7 @@ import { z } from "zod";
 import { sendClaimRevisionRequestedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import { CLAIM_AMOUNT_ITEM_LABEL } from "@/lib/claim-item-verifications";
+import { CLAIM_INVOICE_ITEM_LABEL } from "@/lib/claim-flow-route";
 import {
   effectiveSpecialUploaderIds,
   specialDocumentAcceptError,
@@ -52,7 +53,7 @@ async function decideClaimItem(
     const { data: campaign } = await supabase
       .from("campaigns")
       .select(
-        "id, status, name, skp_number, distributor_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+        "id, status, name, skp_number, distributor_id, claim_invoice_realization_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
       )
       .eq("id", campaignId)
       .single();
@@ -111,7 +112,12 @@ async function decideClaimItem(
     revalidatePath(`/campaigns/${campaignId}`);
 
     const docType = item.claim_document_types as { name: string } | null;
-    const itemLabel = item.item_type === "amount" ? CLAIM_AMOUNT_ITEM_LABEL : docType?.name ?? "Dokumen";
+    // Klaim ber-invoice (Alur Klaim via Pusat Fase 3): item nominal adalah
+    // Nilai Invoice yang ditulis Pusat.
+    const amountLabel = campaign.claim_invoice_realization_id
+      ? CLAIM_INVOICE_ITEM_LABEL
+      : CLAIM_AMOUNT_ITEM_LABEL;
+    const itemLabel = item.item_type === "amount" ? amountLabel : docType?.name ?? "Dokumen";
 
     // Best-effort: the decision above already succeeded, so a failure
     // recording history shouldn't fail the action.
