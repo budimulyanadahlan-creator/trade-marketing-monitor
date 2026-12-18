@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { canEditCampaignDraft } from "@/lib/campaign-edit-access";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { computeAARemainingBudget } from "@/lib/campaign-status";
 import {
   distributorActionDenial,
@@ -692,10 +693,12 @@ export default async function CampaignDetailPage({ params }: Props) {
         .select("target_budget")
         .eq("id", campaign.action_approval_id)
         .single(),
-      admin
-        .from("campaigns")
-        .select("id, requested_budget, status")
-        .eq("action_approval_id", campaign.action_approval_id),
+      fetchAllRows(
+        admin
+          .from("campaigns")
+          .select("id, requested_budget, status")
+          .eq("action_approval_id", campaign.action_approval_id)
+      ),
     ]);
 
     if (aa) {

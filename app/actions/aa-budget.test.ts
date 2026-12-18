@@ -34,6 +34,8 @@ function makeCampaignsChain(rows: CampaignRow[]) {
   const chain = {
     select: vi.fn(() => chain),
     eq: vi.fn(() => chain),
+    order: vi.fn(() => chain),
+    range: vi.fn(() => chain),
     in: vi.fn((_col: string, statuses: string[]) => {
       filtered = filtered.filter((r) => statuses.includes(r.status));
       return chain;

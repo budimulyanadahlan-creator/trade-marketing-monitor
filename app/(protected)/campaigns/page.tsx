@@ -1,3 +1,4 @@
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { activeChildClaimCountByParentId } from "@/lib/national-skp";
 import { DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES } from "@/lib/campaign-status";
@@ -127,7 +128,7 @@ export default async function CampaignsPage({
     campaignQuery = campaignQuery.is("parent_campaign_id", null);
   }
 
-  const { data: campaigns } = await campaignQuery;
+  const { data: campaigns } = await fetchAllRows(campaignQuery);
 
   // ── SKP Nasional Fase 5 ───────────────────────────────────────────────
   // Role internal: jumlah klaim turunan aktif per induk untuk lencana

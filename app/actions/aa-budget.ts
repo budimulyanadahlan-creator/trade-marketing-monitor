@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { COMMITTED_CAMPAIGN_STATUSES } from "@/lib/campaign-status";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 
 const checkSchema = z.object({
   action_approval_id: z.string().uuid(),
@@ -42,7 +43,7 @@ export async function checkAABudgetExceededAction(
 
     let query = admin
       .from("campaigns")
-      .select("requested_budget")
+      .select("id, requested_budget")
       .eq("action_approval_id", action_approval_id)
       // Komitmen SKP nasional hanya dari induk; klaim turunannya tidak dihitung.
       .is("parent_campaign_id", null)
@@ -50,7 +51,7 @@ export async function checkAABudgetExceededAction(
     // Edge case edit: campaign yang sudah berstatus komitmen tidak boleh
     // dihitung ganda terhadap dirinya sendiri.
     if (campaign_id) query = query.neq("id", campaign_id);
-    const { data: campaigns } = await query;
+    const { data: campaigns } = await fetchAllRows(query);
 
     const committedTotal = (campaigns ?? []).reduce(
       (sum, c) => sum + (c.requested_budget ?? 0),

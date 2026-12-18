@@ -1,5 +1,6 @@
 import type { createClient } from "@/lib/supabase/server";
 import type { CampaignStatus } from "@/types/database";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import {
   aggregateMonitoringBudget,
   aggregateMonitoringBudgetRealisasi,
@@ -52,15 +53,17 @@ async function loadCommittedCampaignsWithRegion(
   supabase: SupabaseServerClient,
   { start, endExclusive }: { start: string; endExclusive: string }
 ): Promise<MonitoringCampaign[]> {
-  const { data } = await supabase
-    .from("campaigns")
-    .select(
-      "requested_budget, status, start_date, promotion_category_id, region:regions(name)"
-    )
-    .in("status", [...MONITORING_COMMITTED_STATUSES])
-    .is("parent_campaign_id", null)
-    .gte("start_date", start)
-    .lt("start_date", endExclusive);
+  const { data } = await fetchAllRows(
+    supabase
+      .from("campaigns")
+      .select(
+        "id, requested_budget, status, start_date, promotion_category_id, region:regions(name)"
+      )
+      .in("status", [...MONITORING_COMMITTED_STATUSES])
+      .is("parent_campaign_id", null)
+      .gte("start_date", start)
+      .lt("start_date", endExclusive)
+  );
 
   const rows = (data ?? []) as unknown as CampaignRegionRow[];
   return rows.map((c) => ({
@@ -93,13 +96,15 @@ export async function loadMonitoringBudgetData(
 
   if (mode === "realisasi") {
     const [{ data }, regionCampaigns] = await Promise.all([
-      supabase
-        .from("realizations")
-        .select(
-          "id, invoice_number, amount, realization_date, campaign:campaigns(name, promotion_category_id, status)"
-        )
-        .gte("realization_date", start)
-        .lt("realization_date", endExclusive),
+      fetchAllRows(
+        supabase
+          .from("realizations")
+          .select(
+            "id, invoice_number, amount, realization_date, campaign:campaigns(name, promotion_category_id, status)"
+          )
+          .gte("realization_date", start)
+          .lt("realization_date", endExclusive)
+      ),
       loadCommittedCampaignsWithRegion(supabase, { start, endExclusive }),
     ]);
 
@@ -154,21 +159,25 @@ export async function loadMonitoringBudgetData(
   }
 
   const [campaignsResult, missingStartDateResult] = await Promise.all([
-    supabase
-      .from("campaigns")
-      .select(
-        "id, skp_number, name, requested_budget, status, start_date, promotion_category_id, brand:brands(name), region:regions(name)"
-      )
-      .in("status", [...MONITORING_COMMITTED_STATUSES])
-      .is("parent_campaign_id", null)
-      .gte("start_date", start)
-      .lt("start_date", endExclusive),
-    supabase
-      .from("campaigns")
-      .select("status, requested_budget, start_date")
-      .in("status", [...MONITORING_COMMITTED_STATUSES])
-      .is("parent_campaign_id", null)
-      .is("start_date", null),
+    fetchAllRows(
+      supabase
+        .from("campaigns")
+        .select(
+          "id, skp_number, name, requested_budget, status, start_date, promotion_category_id, brand:brands(name), region:regions(name)"
+        )
+        .in("status", [...MONITORING_COMMITTED_STATUSES])
+        .is("parent_campaign_id", null)
+        .gte("start_date", start)
+        .lt("start_date", endExclusive)
+    ),
+    fetchAllRows(
+      supabase
+        .from("campaigns")
+        .select("id, status, requested_budget, start_date")
+        .in("status", [...MONITORING_COMMITTED_STATUSES])
+        .is("parent_campaign_id", null)
+        .is("start_date", null)
+    ),
   ]);
 
   type CampaignRow = {

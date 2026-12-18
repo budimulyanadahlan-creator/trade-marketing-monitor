@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { hideNationalParentSpend, mergeChildRealizations } from "@/lib/national-skp-report";
 import { DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES } from "@/lib/campaign-status";
@@ -132,7 +133,7 @@ export default async function RekapPage({
     query = query.is("parent_campaign_id", null);
   }
 
-  const { data: rawCampaigns } = await query;
+  const { data: rawCampaigns } = await fetchAllRows(query);
   let campaigns = (rawCampaigns ?? []) as unknown as RekapCampaign[];
 
   if (isDistributor) {

@@ -16,7 +16,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 
 function makeChain(data: unknown) {
   const chain: Record<string, unknown> = {};
-  for (const method of ["select", "order", "eq", "in", "is", "gte", "lte", "or"]) {
+  for (const method of ["select", "order", "range", "eq", "in", "is", "gte", "lte", "or"]) {
     chain[method] = vi.fn().mockReturnValue(chain);
   }
   chain.single = vi.fn().mockResolvedValue({ data });

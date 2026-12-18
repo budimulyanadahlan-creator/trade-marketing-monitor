@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient } from "@/lib/supabase/server";
 import type { CampaignStatus, UserRole } from "@/types/database";
 import { hideNationalParentSpend } from "@/lib/national-skp-report";
@@ -169,7 +170,7 @@ export default async function DashboardPage({
       .select("id, name")
       .eq("is_active", true)
       .order("name"),
-    campaignQuery,
+    fetchAllRows(campaignQuery),
     masterBudgetQuery,
     allQuarterBudgetQuery,
   ]);

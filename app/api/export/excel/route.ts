@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import {
   buildNationalClaimSheetRows,
@@ -204,7 +205,8 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { data: rawData, error } = await query;
+  // Semua halaman: tanpa ini Excel terpotong di 1.000 SKP (lib/fetch-all-rows).
+  const { data: rawData, error } = await fetchAllRows(query);
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

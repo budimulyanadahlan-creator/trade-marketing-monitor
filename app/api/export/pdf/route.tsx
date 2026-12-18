@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient } from "@/lib/supabase/server";
 import React from "react";
 import type { DocumentProps } from "@react-pdf/renderer";
@@ -388,7 +389,7 @@ export async function GET(request: NextRequest) {
       .lt("start_date", `${fiscalYear + 1}-01-01`);
   }
 
-  const { data: rawCampaigns, error } = await campaignQuery;
+  const { data: rawCampaigns, error } = await fetchAllRows(campaignQuery);
 
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });

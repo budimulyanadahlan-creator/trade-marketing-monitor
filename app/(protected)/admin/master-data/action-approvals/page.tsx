@@ -1,5 +1,6 @@
 import { sumCommittedBudgetByAA } from "@/lib/campaign-status";
 import { createClient } from "@/lib/supabase/server";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { ActionApprovalsTable } from "./action-approvals-table";
 
 export default async function ActionApprovalsPage() {
@@ -18,15 +19,17 @@ export default async function ActionApprovalsPage() {
         .select("id, fiscal_year, quarter, promotion_category:promotion_categories(name)")
         .order("fiscal_year", { ascending: false }),
       supabase.from("brands").select("id, name").eq("is_active", true).order("name"),
-      supabase
-        .from("campaigns")
-        .select(
-          "id, name, action_approval_id, requested_budget, status, brand:brands(name), region:regions(name)"
-        )
-        .not("action_approval_id", "is", null)
-        // Klaim turunan SKP nasional (Rp0) bukan komitmen AA — hanya induknya.
-        .is("parent_campaign_id", null)
-        .order("created_at", { ascending: false }),
+      fetchAllRows(
+        supabase
+          .from("campaigns")
+          .select(
+            "id, name, action_approval_id, requested_budget, status, brand:brands(name), region:regions(name)"
+          )
+          .not("action_approval_id", "is", null)
+          // Klaim turunan SKP nasional (Rp0) bukan komitmen AA — hanya induknya.
+          .is("parent_campaign_id", null)
+          .order("created_at", { ascending: false })
+      ),
     ]);
 
   const { data: actionApprovals } = aaResult;
