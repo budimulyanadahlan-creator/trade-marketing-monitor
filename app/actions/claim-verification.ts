@@ -6,7 +6,11 @@ import { z } from "zod";
 import { sendClaimRevisionRequestedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import { CLAIM_AMOUNT_ITEM_LABEL } from "@/lib/claim-item-verifications";
-import { CLAIM_INVOICE_ITEM_LABEL } from "@/lib/claim-flow-route";
+import {
+  CLAIM_INVOICE_ITEM_LABEL,
+  pusatRouteRevisionRecipientIds,
+} from "@/lib/claim-flow-route";
+import { fetchPusatOfficerIds, fetchUserRecipients } from "@/lib/claim-flow-route-data";
 import {
   effectiveSpecialUploaderIds,
   specialDocumentAcceptError,
@@ -53,7 +57,7 @@ async function decideClaimItem(
     const { data: campaign } = await supabase
       .from("campaigns")
       .select(
-        "id, status, name, skp_number, distributor_id, claim_invoice_realization_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+        "id, status, name, skp_number, distributor_id, claim_invoice_realization_id, pre_pusat_status, claim_submitted_by, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
       )
       .eq("id", campaignId)
       .single();
@@ -147,6 +151,10 @@ async function decideClaimItem(
           distributorParentId,
           distributorName: joined.distributor?.name ?? null,
           regionName: joined.region?.name ?? null,
+          // Klaim Diajukan dengan status asal tercatat = masuk lewat tahap Pusat.
+          pusatRoute: !!campaign.pre_pusat_status,
+          holderId: campaign.claim_owner_id ?? campaign.claim_submitted_by ?? null,
+          itemType: item.item_type === "amount" ? "amount" : "document",
           documentTypeId,
           itemLabel,
           note: note ?? "",
@@ -210,6 +218,11 @@ async function notifyClaimRevisionRequested(opts: {
   distributorParentId: string | null;
   distributorName: string | null;
   regionName: string | null;
+  /** Klaim masuk lewat tahap Pusat (Alur Klaim via Pusat). */
+  pusatRoute: boolean;
+  /** Pemegang klaim: pemilik klaim turunan, selain itu akun yang mengirim. */
+  holderId: string | null;
+  itemType: "amount" | "document";
   /** Jenis dokumen item yang direvisi; null untuk nominal klaim. */
   documentTypeId: string | null;
   itemLabel: string;
@@ -230,14 +243,36 @@ async function notifyClaimRevisionRequested(opts: {
       })
     : [];
 
-  // Fase 11: pemegang klaim + Pusat perusahaan SKP + Pusat induk; item
-  // terkunci: pengunggah khusus menggantikan pemegang klaim.
-  const recipients = await getDistributorNotificationRecipients(
-    admin,
-    opts.campaignId,
-    "after_claim",
-    { specialUploaderIds }
-  );
+  // Alur Klaim via Pusat Fase 6: di klaim jalur Pusat, revisi langsung ke
+  // pemilik item (dokumen cabang → pemegang klaim; dokumen terkunci →
+  // pengunggah khususnya; Nilai Invoice → petugas Pusat) dengan salinan ke
+  // petugas Pusat. Akun Pusat lain tidak dikirimi. Tanpa petugas Pusat efektif
+  // (penunjukan dicabut setelah klaim diteruskan) aturan lama yang berlaku.
+  const officerIds = opts.pusatRoute
+    ? await fetchPusatOfficerIds(admin, {
+        distributor_id: opts.distributorId,
+        distributor_parent_id: opts.distributorParentId,
+      })
+    : [];
+
+  const recipients =
+    officerIds.length > 0
+      ? await fetchUserRecipients(
+          admin,
+          pusatRouteRevisionRecipientIds({
+            item:
+              opts.itemType === "amount"
+                ? { type: "amount" }
+                : { type: "document", specialUploaderIds },
+            holderId: opts.holderId,
+            officerIds,
+          })
+        )
+      : // Fase 11: pemegang klaim + Pusat perusahaan SKP + Pusat induk; item
+        // terkunci: pengunggah khusus menggantikan pemegang klaim.
+        await getDistributorNotificationRecipients(admin, opts.campaignId, "after_claim", {
+          specialUploaderIds,
+        });
   if (recipients.length === 0) return;
 
   // Alur Klaim via Pusat Fase 1: notifikasi lonceng ke penerima yang sama

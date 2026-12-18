@@ -18,7 +18,8 @@ export type NotificationType =
   | "claim_forwarded_to_finance"
   | "claim_returned_to_cabang"
   | "claim_withdrawn_from_pusat"
-  | "claim_pulled_back_to_pusat";
+  | "claim_pulled_back_to_pusat"
+  | "claim_invoice_updated";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -137,6 +138,27 @@ export function buildClaimPulledBackToPusatNotification(opts: {
     type: "claim_pulled_back_to_pusat",
     title: "Klaim ditarik ke Pusat",
     body: `${skp}${opts.campaignName}. Ditarik${by} — klaim tidak perlu diverifikasi sampai Pusat meneruskannya lagi.`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk Finance saat petugas Pusat memperbaiki invoice
+ * yang diminta revisi (Alur Klaim via Pusat, Fase 6).
+ */
+export function buildClaimInvoiceUpdatedNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  updaterName: string | null;
+  invoiceNumber: string;
+  invoiceAmount: number;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const by = opts.updaterName ? ` oleh ${opts.updaterName}` : "";
+  const amount = `Rp ${new Intl.NumberFormat("id-ID").format(opts.invoiceAmount)}`;
+  return {
+    type: "claim_invoice_updated",
+    title: "Invoice klaim diperbaiki",
+    body: `${skp}${opts.campaignName}. Diperbaiki${by}: invoice ${opts.invoiceNumber} senilai ${amount} — Nilai Invoice siap diperiksa lagi.`,
   };
 }
 

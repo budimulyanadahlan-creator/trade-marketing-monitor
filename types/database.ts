@@ -305,7 +305,10 @@ export type ClaimEventAction =
   // Petugas Pusat mengembalikan klaim ke cabang (migrasi 091); note = catatan Pusat.
   | "returned_to_cabang"
   // Klaim ditarik kembali oleh pengirimnya (migrasi 091); note = tahap asal.
-  | "withdrawn";
+  | "withdrawn"
+  // Petugas Pusat memperbaiki invoice yang diminta revisi (migrasi 093);
+  // claim_amount = Nilai Invoice baru, note = nilai lama → baru.
+  | "invoice_updated";
 
 export type NotificationRow = {
   id: string;
@@ -1772,6 +1775,16 @@ export type Database = {
       };
       send_claim_to_pusat: {
         Args: { p_campaign_id: string; p_actor_id: string };
+        Returns: undefined;
+      };
+      update_claim_invoice: {
+        Args: {
+          p_campaign_id: string;
+          p_actor_id: string;
+          p_invoice_number: string;
+          p_invoice_amount: number;
+          p_invoice_date: string;
+        };
         Returns: undefined;
       };
       cancel_national_child_claim: {

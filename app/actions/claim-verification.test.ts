@@ -18,6 +18,10 @@ vi.mock("@/lib/notifications", async (importOriginal) => ({
 vi.mock("@/lib/claim-document-uploaders-data", () => ({
   fetchAppointedUploadersByDocType: vi.fn(),
 }));
+vi.mock("@/lib/claim-flow-route-data", () => ({
+  fetchPusatOfficerIds: vi.fn(),
+  fetchUserRecipients: vi.fn(),
+}));
 
 import { acceptClaimItemAction, requestClaimItemRevisionAction } from "./claim-verification";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -26,6 +30,7 @@ import { sendClaimRevisionRequestedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
 import { insertNotifications } from "@/lib/notifications";
+import { fetchPusatOfficerIds, fetchUserRecipients } from "@/lib/claim-flow-route-data";
 import { SPECIAL_UPLOADER_MESSAGES } from "@/lib/claim-document-uploaders";
 
 // Fase 11: penerima email distributor ditentukan modul penerima (diuji
@@ -85,6 +90,10 @@ type SetupOptions = {
     name?: string;
     distributor_id?: string | null;
     skp_number?: string | null;
+    pre_pusat_status?: string | null;
+    claim_submitted_by?: string | null;
+    claim_owner_id?: string | null;
+    claim_invoice_realization_id?: string | null;
     distributor?: { name?: string; parent_distributor_id: string | null } | null;
     region?: { name: string } | null;
   } | null;
@@ -649,6 +658,121 @@ describe("requestClaimItemRevisionAction — item terkunci (Pengunggah Khusus Fa
     const result = await requestClaimItemRevisionAction("camp-1", "item-1", "Kurang jelas");
 
     expect(result).toEqual({ success: true });
+    expect(sendClaimRevisionRequestedEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestClaimItemRevisionAction — klaim jalur Pusat (Alur Klaim via Pusat Fase 6)", () => {
+  const PUSAT_ROUTE = {
+    id: "camp-1",
+    status: "claim_submitted",
+    name: "Promo A",
+    distributor_id: "dist-co-1",
+    pre_pusat_status: "approved",
+    claim_submitted_by: "handoko",
+    claim_invoice_realization_id: "real-1",
+  };
+  const AMOUNT_ITEM = {
+    id: "item-2",
+    campaign_id: "camp-1",
+    item_type: "amount" as const,
+    document_type_id: null,
+    claim_document_types: null,
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetchPusatOfficerIds).mockResolvedValue(["meriana"]);
+    vi.mocked(fetchUserRecipients).mockImplementation(async (_admin, ids) =>
+      ids.map((id) => ({ id, email: `${id}@example.com`, name: id }))
+    );
+  });
+
+  const recipientIds = () =>
+    vi.mocked(insertNotifications).mock.calls[0]?.[1].recipientIds;
+
+  it("dokumen cabang → pemegang klaim, dengan salinan ke petugas Pusat", async () => {
+    setupMocks({ campaign: PUSAT_ROUTE });
+
+    await requestClaimItemRevisionAction("camp-1", "item-1", "Faktur buram");
+
+    expect(recipientIds()).toEqual(["handoko", "meriana"]);
+    expect(getDistributorNotificationRecipients).not.toHaveBeenCalled();
+    expect(sendClaimRevisionRequestedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: [
+          { id: "handoko", email: "handoko@example.com", name: "handoko" },
+          { id: "meriana", email: "meriana@example.com", name: "meriana" },
+        ],
+        note: "Faktur buram",
+      })
+    );
+  });
+
+  it("Surat Pengantar (dokumen terkunci) → petugas Pusat saja; cabang tidak menerima", async () => {
+    appointUploader();
+    setupMocks({ campaign: PUSAT_ROUTE });
+
+    await requestClaimItemRevisionAction("camp-1", "item-1", "Tanda tangan kurang");
+
+    expect(recipientIds()).toEqual(["meriana"]);
+  });
+
+  it("Nilai Invoice → petugas Pusat saja; cabang tidak menerima", async () => {
+    setupMocks({ campaign: PUSAT_ROUTE, item: AMOUNT_ITEM });
+
+    await requestClaimItemRevisionAction("camp-1", "item-2", "Nilai tidak sesuai faktur");
+
+    expect(recipientIds()).toEqual(["meriana"]);
+    expect(sendClaimRevisionRequestedEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ itemLabel: "Nilai Invoice" })
+    );
+  });
+
+  it("klaim turunan Nasional: dokumen cabang ke pemilik klaim turunan", async () => {
+    setupMocks({ campaign: { ...PUSAT_ROUTE, claim_owner_id: "salma" } });
+
+    await requestClaimItemRevisionAction("camp-1", "item-1", "Faktur buram");
+
+    expect(recipientIds()).toEqual(["salma", "meriana"]);
+  });
+
+  it("klaim Klaim Diajukan lama (tanpa tanda jalur Pusat): aturan lama, nominal ke pengaju asli", async () => {
+    setupMocks({
+      campaign: { ...PUSAT_ROUTE, pre_pusat_status: null, claim_invoice_realization_id: null },
+      item: AMOUNT_ITEM,
+    });
+
+    await requestClaimItemRevisionAction("camp-1", "item-2", "Nominal tidak sesuai");
+
+    expect(fetchPusatOfficerIds).not.toHaveBeenCalled();
+    expect(getDistributorNotificationRecipients).toHaveBeenCalledWith(
+      expect.anything(),
+      "camp-1",
+      "after_claim",
+      { specialUploaderIds: [] }
+    );
+    expect(recipientIds()).toEqual(["dist-user-1"]);
+  });
+
+  it("tanpa petugas Pusat efektif (penunjukan dicabut) → aturan lama", async () => {
+    vi.mocked(fetchPusatOfficerIds).mockResolvedValue([]);
+    setupMocks({ campaign: PUSAT_ROUTE, item: AMOUNT_ITEM });
+
+    await requestClaimItemRevisionAction("camp-1", "item-2", "Nominal tidak sesuai");
+
+    expect(getDistributorNotificationRecipients).toHaveBeenCalled();
+    expect(recipientIds()).toEqual(["dist-user-1"]);
+  });
+
+  it("revisi tetap berhasil walau pencarian petugas Pusat gagal; tidak ada yang salah alamat", async () => {
+    vi.mocked(fetchPusatOfficerIds).mockRejectedValueOnce(new Error("db down"));
+    setupMocks({ campaign: PUSAT_ROUTE, item: AMOUNT_ITEM });
+
+    const result = await requestClaimItemRevisionAction("camp-1", "item-2", "Nominal tidak sesuai");
+
+    expect(result).toEqual({ success: true });
+    expect(insertNotifications).not.toHaveBeenCalled();
     expect(sendClaimRevisionRequestedEmail).not.toHaveBeenCalled();
   });
 });

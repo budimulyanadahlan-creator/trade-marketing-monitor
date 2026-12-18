@@ -78,6 +78,7 @@ import {
   pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
+  updateClaimInvoiceAction,
   withdrawFromPusatAction,
 } from "@/app/actions/claim-flow";
 import { BudgetProgress } from "@/components/budget-progress";
@@ -969,6 +970,149 @@ function ClaimAmountEditor({
   );
 }
 
+// ============================================================
+// Ubah Invoice (Alur Klaim via Pusat Fase 6)
+//
+// Petugas Pusat memperbaiki No. / Nilai / Tanggal Invoice saat Finance meminta
+// revisi atas Nilai Invoice. Klaim tetap di Finance. Server memeriksa ulang
+// (updateClaimInvoiceError + fungsi update_claim_invoice).
+// ============================================================
+
+function ClaimInvoiceEditor({
+  campaignId,
+  savedInvoice,
+}: {
+  campaignId: string;
+  savedInvoice: ClaimInvoiceInfo;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [invoiceNumber, setInvoiceNumber] = useState(savedInvoice.number ?? "");
+  const [amount, setAmount] = useState(String(savedInvoice.amount));
+  const [invoiceDate, setInvoiceDate] = useState(savedInvoice.date ?? "");
+  const [isPending, startTransition] = useTransition();
+  const today = todayInJakarta();
+  const parsedAmount = Number(amount || "0");
+  const unchanged =
+    invoiceNumber.trim() === (savedInvoice.number ?? "") &&
+    parsedAmount === savedInvoice.amount &&
+    invoiceDate === savedInvoice.date;
+
+  function handleOpenChange(next: boolean) {
+    if (next) {
+      setInvoiceNumber(savedInvoice.number ?? "");
+      setAmount(String(savedInvoice.amount));
+      setInvoiceDate(savedInvoice.date ?? "");
+    }
+    setOpen(next);
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const invalid = claimInvoiceError(
+      { number: invoiceNumber, amount: parsedAmount, date: invoiceDate },
+      today
+    );
+    if (invalid) {
+      toast.error(invalid);
+      return;
+    }
+    if (unchanged) {
+      toast.error(CLAIM_FLOW_MESSAGES.invoiceUnchanged);
+      return;
+    }
+
+    startTransition(async () => {
+      const result = await updateClaimInvoiceAction(campaignId, {
+        invoiceNumber: invoiceNumber.trim(),
+        invoiceAmount: parsedAmount,
+        invoiceDate,
+      });
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Invoice diperbarui — Finance akan memeriksa ulang");
+      setOpen(false);
+      router.refresh();
+    });
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-6 px-2 text-[11px] border-amber-500/40 text-amber-400 hover:bg-amber-500/10"
+        onClick={() => handleOpenChange(true)}
+      >
+        <Pencil className="h-3 w-3" />
+        Ubah Invoice
+      </Button>
+      <Dialog open={open} onOpenChange={handleOpenChange}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Ubah Invoice</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <p className="text-sm text-slate-300">
+              Perbaiki invoice sesuai catatan Finance. Klaim tetap di Finance — setelah disimpan,
+              Nilai Invoice diperiksa ulang.
+            </p>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-invoice-number">No. Invoice</Label>
+              <Input
+                id="edit-invoice-number"
+                value={invoiceNumber}
+                onChange={(e) => setInvoiceNumber(e.target.value)}
+                maxLength={100}
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-invoice-amount">Nilai Invoice (IDR)</Label>
+              <Input
+                id="edit-invoice-amount"
+                inputMode="numeric"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ""))}
+                required
+              />
+              {amount && <p className="text-xs text-slate-400">{formatIDR(parsedAmount)}</p>}
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-invoice-date">Tanggal Invoice</Label>
+              <Input
+                id="edit-invoice-date"
+                type="date"
+                max={today}
+                value={invoiceDate}
+                onChange={(e) => setInvoiceDate(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setOpen(false)}
+                disabled={isPending}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={isPending || unchanged}>
+                {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                Simpan Invoice
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 export function ClaimChecklistSection({
   campaignId,
   campaignStatus,
@@ -978,6 +1122,7 @@ export function ClaimChecklistSection({
   claimAmount,
   claimAmountVerification,
   claimInvoice = null,
+  canEditInvoice = false,
   canAct = true,
 }: {
   campaignId: string;
@@ -992,6 +1137,11 @@ export function ClaimChecklistSection({
    * dan Tanggal Invoice, dan cabang tidak mengubah angkanya.
    */
   claimInvoice?: ClaimInvoiceInfo | null;
+  /**
+   * Fase 6: akun ini petugas Pusat efektif (atau admin) pada klaim jalur Pusat
+   * — boleh mengubah invoice selama item Nilai Invoice diminta revisi.
+   */
+  canEditInvoice?: boolean;
   /**
    * false = distributor hanya lihat (Pusat induk → SKP anak perusahaan).
    * Baris dokumen terkunci tetap aktif bagi pengunggah khususnya
@@ -1274,6 +1424,13 @@ export function ClaimChecklistSection({
             campaignStatus === "claim_submitted" &&
             claimAmountVerification.status === "revision_requested";
           const amountItemLabel = claimInvoice ? CLAIM_INVOICE_ITEM_LABEL : "Nominal Klaim";
+          // Fase 6: revisi Nilai Invoice diperbaiki petugas Pusat di tempat —
+          // klaim tidak ditarik dari Finance.
+          const invoiceRevisionOpen =
+            !!claimInvoice &&
+            campaignStatus === "claim_submitted" &&
+            claimAmountVerification.status === "revision_requested";
+          const canEditInvoiceNow = invoiceRevisionOpen && canEditInvoice;
 
           return (
             <div className="rounded-lg border border-white/8 px-4 py-3">
@@ -1289,13 +1446,27 @@ export function ClaimChecklistSection({
                     {canEditAmount ? (
                       <ClaimAmountEditor campaignId={campaignId} claimAmount={claimAmount} />
                     ) : (
-                      claimAmount != null && (
-                        <span className="font-semibold text-amber-400">
-                          {formatIDR(claimAmount)}
-                        </span>
-                      )
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {claimAmount != null && (
+                          <span className="font-semibold text-amber-400">
+                            {formatIDR(claimAmount)}
+                          </span>
+                        )}
+                        {canEditInvoiceNow && claimInvoice && (
+                          <ClaimInvoiceEditor campaignId={campaignId} savedInvoice={claimInvoice} />
+                        )}
+                      </div>
                     )}
                   </div>
+                  {invoiceRevisionOpen && (
+                    <p className="mt-1.5 text-[11px] text-amber-400">
+                      {canEditInvoiceNow
+                        ? "Finance meminta revisi — perbaiki invoice ini."
+                        : isDistributor
+                          ? "Finance meminta revisi — diperbaiki oleh Pusat."
+                          : "Revisi diminta — menunggu perbaikan dari Pusat."}
+                    </p>
+                  )}
                 </div>
                 <ClaimItemVerificationControls
                   campaignId={campaignId}
@@ -2507,6 +2678,7 @@ const claimEventIconMap: Record<string, React.ReactNode> = {
   forwarded_to_finance: <Send className="h-3.5 w-3.5 text-blue-400" />,
   returned_to_cabang: <Undo2 className="h-3.5 w-3.5 text-amber-400" />,
   withdrawn: <Undo2 className="h-3.5 w-3.5 text-slate-300" />,
+  invoice_updated: <Pencil className="h-3.5 w-3.5 text-amber-400" />,
   child_cancelled: <XCircle className="h-3.5 w-3.5 text-rose-400" />,
   owner_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
 };
@@ -2523,6 +2695,7 @@ const claimEventLabelMap: Record<string, string> = {
   forwarded_to_finance: "Diteruskan ke Finance",
   returned_to_cabang: "Dikembalikan ke Cabang",
   withdrawn: "Ditarik Kembali",
+  invoice_updated: "Invoice Diubah",
   child_cancelled: "Klaim Dibatalkan",
   owner_transferred: "Kepemilikan Klaim Dialihkan",
 };
@@ -2576,6 +2749,9 @@ function ClaimHistorySection({ events }: { events: ClaimEventWithActor[] }) {
                 <p className="mt-1 text-sm text-slate-400 whitespace-pre-wrap">
                   Catatan Pusat: {entry.note}
                 </p>
+              )}
+              {entry.action === "invoice_updated" && entry.note && (
+                <p className="mt-1 text-sm text-slate-400">{entry.note}</p>
               )}
               {entry.action === "withdrawn" && entry.note && (
                 <p className="mt-1 text-sm text-slate-400">{entry.note}</p>
@@ -4212,6 +4388,7 @@ export function CampaignDetailClient({
           claimAmount={campaign.claim_amount}
           claimAmountVerification={claimAmountVerification}
           claimInvoice={claimInvoice}
+          canEditInvoice={canPullBackToPusat}
           canAct={distributorCanAct && !holderLocked}
         />
       )}

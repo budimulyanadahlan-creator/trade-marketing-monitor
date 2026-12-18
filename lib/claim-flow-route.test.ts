@@ -11,9 +11,11 @@ import {
   pullBackToPusatError,
   pusatOfficerIds,
   pusatReviewBranchLockError,
+  pusatRouteRevisionRecipientIds,
   pusatWorklistPriority,
   returnToCabangError,
   sendToPusatError,
+  updateClaimInvoiceError,
   withdrawFromPusatError,
 } from "./claim-flow-route";
 import type { AppointedUploader } from "./claim-document-uploaders";
@@ -486,5 +488,151 @@ describe("pusatWorklistPriority", () => {
     expect(
       pusatWorklistPriority({ status: "pusat_review", is_national: true }, true, undefined)
     ).toBeNull();
+  });
+});
+
+// ============================================================
+// Fase 6: rute revisi ke pemilik item + Ubah Invoice
+// ============================================================
+
+describe("pusatRouteRevisionRecipientIds", () => {
+  const base = { holderId: "handoko", officerIds: ["meriana"] };
+
+  it("dokumen cabang → pemegang klaim, dengan salinan ke petugas Pusat", () => {
+    expect(
+      pusatRouteRevisionRecipientIds({
+        ...base,
+        item: { type: "document", specialUploaderIds: [] },
+      })
+    ).toEqual(["handoko", "meriana"]);
+  });
+
+  it("Surat Pengantar (dokumen terkunci) → pengunggah khususnya; cabang tidak menerima", () => {
+    expect(
+      pusatRouteRevisionRecipientIds({
+        ...base,
+        item: { type: "document", specialUploaderIds: ["meriana"] },
+      })
+    ).toEqual(["meriana"]);
+  });
+
+  it("Nilai Invoice → petugas Pusat; cabang tidak menerima", () => {
+    expect(pusatRouteRevisionRecipientIds({ ...base, item: { type: "amount" } })).toEqual([
+      "meriana",
+    ]);
+  });
+
+  it("dokumen terkunci jenis lain: pengunggahnya + salinan petugas Pusat, tanpa duplikat", () => {
+    expect(
+      pusatRouteRevisionRecipientIds({
+        holderId: "handoko",
+        officerIds: ["meriana", "budi"],
+        item: { type: "document", specialUploaderIds: ["sari", "meriana"] },
+      })
+    ).toEqual(["sari", "meriana", "budi"]);
+  });
+
+  it("petugas Pusat yang juga pemegang klaim hanya sekali", () => {
+    expect(
+      pusatRouteRevisionRecipientIds({
+        holderId: "meriana",
+        officerIds: ["meriana"],
+        item: { type: "document", specialUploaderIds: [] },
+      })
+    ).toEqual(["meriana"]);
+  });
+
+  it("dokumen cabang tanpa pemegang klaim tercatat → hanya petugas Pusat", () => {
+    expect(
+      pusatRouteRevisionRecipientIds({
+        holderId: null,
+        officerIds: ["meriana"],
+        item: { type: "document", specialUploaderIds: [] },
+      })
+    ).toEqual(["meriana"]);
+  });
+});
+
+describe("updateClaimInvoiceError", () => {
+  const m = CLAIM_FLOW_MESSAGES;
+  const today = "2026-12-19";
+  const saved = { number: "INV-1", amount: 1_000_000, date: "2026-12-10" };
+  const ok = {
+    actor: { id: "meriana", role: "distributor" },
+    campaign: { status: "claim_submitted", pre_pusat_status: "approved" },
+    officerIds: ["meriana"],
+    hasInvoice: true,
+    amountItemStatus: "revision_requested",
+    savedInvoice: saved,
+    invoice: { number: "INV-1", amount: 900_000, date: "2026-12-10" },
+    today,
+  };
+
+  it("petugas Pusat boleh saat Nilai Invoice diminta revisi", () => {
+    expect(updateClaimInvoiceError(ok)).toBeNull();
+  });
+
+  it("admin boleh sebagai jalan terakhir", () => {
+    expect(
+      updateClaimInvoiceError({ ...ok, actor: { id: "adm", role: "admin" }, officerIds: [] })
+    ).toBeNull();
+  });
+
+  it("cabang, akun Pusat lain, dan Finance ditolak", () => {
+    for (const actor of [
+      { id: "handoko", role: "distributor" },
+      { id: "pusat-lain", role: "distributor" },
+      { id: "rara", role: "finance" },
+    ]) {
+      expect(updateClaimInvoiceError({ ...ok, actor })).toBe(m.invoiceEditNotOfficer);
+    }
+  });
+
+  it("hanya saat Klaim Diajukan", () => {
+    for (const status of ["pusat_review", "claim_verified", "paid", "approved"]) {
+      expect(
+        updateClaimInvoiceError({ ...ok, campaign: { status, pre_pusat_status: "approved" } })
+      ).toBe(m.invoiceEditStatusClosed);
+    }
+  });
+
+  it("klaim lama / jalur langsung (tanpa tanda jalur Pusat atau tanpa invoice) ditolak", () => {
+    expect(
+      updateClaimInvoiceError({
+        ...ok,
+        campaign: { status: "claim_submitted", pre_pusat_status: null },
+      })
+    ).toBe(m.invoiceEditNotPusatRoute);
+    expect(updateClaimInvoiceError({ ...ok, hasInvoice: false })).toBe(m.invoiceEditNotPusatRoute);
+  });
+
+  it("hanya selama item Nilai Invoice berstatus Revisi Diminta", () => {
+    for (const amountItemStatus of ["pending", "accepted", null, undefined]) {
+      expect(updateClaimInvoiceError({ ...ok, amountItemStatus })).toBe(m.invoiceEditNotRevision);
+    }
+  });
+
+  it("isian invoice divalidasi seperti saat Teruskan", () => {
+    expect(updateClaimInvoiceError({ ...ok, invoice: { ...ok.invoice, number: " " } })).toBe(
+      m.invoiceNumberRequired
+    );
+    expect(updateClaimInvoiceError({ ...ok, invoice: { ...ok.invoice, amount: 0 } })).toBe(
+      m.invoiceAmountInvalid
+    );
+    expect(
+      updateClaimInvoiceError({ ...ok, invoice: { ...ok.invoice, date: "2026-12-20" } })
+    ).toBe(m.invoiceDateFuture);
+  });
+
+  it("invoice yang sama persis ditolak; satu isian berubah saja sudah cukup", () => {
+    expect(updateClaimInvoiceError({ ...ok, invoice: { ...saved, number: " INV-1 " } })).toBe(
+      m.invoiceUnchanged
+    );
+    expect(updateClaimInvoiceError({ ...ok, invoice: { ...saved, number: "INV-2" } })).toBeNull();
+    expect(updateClaimInvoiceError({ ...ok, invoice: { ...saved, date: "2026-12-11" } })).toBeNull();
+  });
+
+  it("baris invoice tersimpan sudah dihapus → isian apa pun yang sah diterima", () => {
+    expect(updateClaimInvoiceError({ ...ok, savedInvoice: null, invoice: saved })).toBeNull();
   });
 });

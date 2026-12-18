@@ -20,11 +20,14 @@
  * pengirim — keduanya Menunggu Pusat → status semula.
  * Fase 5: Tarik ke Pusat oleh petugas Pusat setelah klaim diteruskan (Klaim
  * Diajukan jalur Pusat → Menunggu Pusat), selama belum Terverifikasi.
+ * Fase 6: revisi Finance diarahkan ke pemilik item, dan petugas Pusat
+ * mengubah invoice saat Nilai Invoice diminta revisi (klaim tetap di Finance).
  *
  * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
  * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang,
- * withdraw_claim_from_pusat, dan pull_claim_back_to_pusat, serta trigger
- * campaigns_guard_pusat_review (migrasi 089, 090, 091, 092).
+ * withdraw_claim_from_pusat, pull_claim_back_to_pusat, dan
+ * update_claim_invoice, serta trigger campaigns_guard_pusat_review (migrasi
+ * 089, 090, 091, 092, 093).
  */
 
 import {
@@ -74,6 +77,14 @@ export const CLAIM_FLOW_MESSAGES = {
   pullNotPusatRoute: "Klaim ini tidak diteruskan lewat Pusat — tidak dapat ditarik ke Pusat",
   cancelPusatRoute:
     "Klaim ini diteruskan lewat Pusat — hanya petugas Pusat yang dapat menariknya kembali dari Finance",
+  invoiceEditNotOfficer: "Hanya petugas Pusat atau admin yang dapat mengubah invoice klaim ini",
+  invoiceEditStatusClosed:
+    "Invoice hanya dapat diubah di sini saat klaim berstatus Klaim Diajukan",
+  invoiceEditNotPusatRoute:
+    "Klaim ini tidak diteruskan lewat Pusat — invoice tidak dapat diubah dari sini",
+  invoiceEditNotRevision:
+    "Invoice hanya dapat diubah saat Finance meminta revisi atas Nilai Invoice",
+  invoiceUnchanged: "Invoice belum diubah — ubah No., Nilai, atau Tanggal Invoice",
 } as const;
 
 /** ID akun petugas Pusat efektif sebuah SKP. */
@@ -297,6 +308,90 @@ export function cancelClaimPusatRouteError(campaign: {
   pre_pusat_status?: string | null;
 }): string | null {
   return isPusatRouteClaim(campaign) ? CLAIM_FLOW_MESSAGES.cancelPusatRoute : null;
+}
+
+// ============================================================
+// Rute revisi ke pemilik item + Ubah Invoice (Fase 6)
+//
+// Di klaim jalur Pusat, permintaan revisi Finance langsung ke pemilik item —
+// tanpa memindahkan klaim kembali ke Menunggu Pusat:
+//   - dokumen cabang                            → pemegang klaim (pengirim)
+//   - dokumen terkunci (Surat Pengantar Klaim)  → pengunggah khususnya
+//   - Nilai Invoice                             → petugas Pusat
+// Petugas Pusat selalu mendapat salinan. Klaim Diajukan lama dan klaim jalur
+// langsung tidak memakai aturan ini (lib/distributor-notification-recipients.ts).
+// ============================================================
+
+export type RevisionItem =
+  | { type: "amount" }
+  | {
+      type: "document";
+      /** Pengunggah khusus efektif jenis dokumen itu; kosong = dokumen cabang. */
+      specialUploaderIds: string[];
+    };
+
+/**
+ * ID penerima permintaan revisi pada klaim jalur Pusat, tanpa duplikat:
+ * pemilik item dulu, lalu salinan untuk petugas Pusat. `holderId` = pemegang
+ * klaim (pemilik klaim turunan bila ada, selain itu akun yang mengirim).
+ * Cabang tidak pernah menerima revisi Nilai Invoice atau dokumen terkunci.
+ */
+export function pusatRouteRevisionRecipientIds(input: {
+  item: RevisionItem;
+  holderId: string | null;
+  officerIds: string[];
+}): string[] {
+  const { item } = input;
+  const owners =
+    item.type === "amount"
+      ? input.officerIds
+      : item.specialUploaderIds.length > 0
+        ? item.specialUploaderIds
+        : input.holderId
+          ? [input.holderId]
+          : [];
+  return [...new Set([...owners, ...input.officerIds])];
+}
+
+/**
+ * Pesan penolakan Ubah Invoice, atau null jika boleh. Hanya petugas Pusat
+ * efektif atau admin, hanya pada Klaim Diajukan jalur Pusat yang ber-invoice,
+ * dan hanya selama item Nilai Invoice berstatus Revisi Diminta. Isian yang
+ * sama persis dengan invoice tersimpan ditolak — tidak ada yang diperbaiki.
+ */
+export function updateClaimInvoiceError(input: {
+  actor: { id: string; role: string };
+  campaign: { status: string; pre_pusat_status?: string | null };
+  officerIds: string[];
+  /** Klaim membawa invoice (claim_invoice_realization_id terisi). */
+  hasInvoice: boolean;
+  /** Status item verifikasi nominal; null bila itemnya belum ada. */
+  amountItemStatus: string | null | undefined;
+  /** Invoice tersimpan; null bila baris realisasinya sudah dihapus. */
+  savedInvoice: { number: string | null; amount: number; date: string } | null;
+  invoice: ClaimInvoiceInput;
+  today: string;
+}): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  const { actor, campaign, invoice } = input;
+  if (!isAdminRole(actor.role) && !input.officerIds.includes(actor.id)) {
+    return m.invoiceEditNotOfficer;
+  }
+  if (campaign.status !== "claim_submitted") return m.invoiceEditStatusClosed;
+  if (!campaign.pre_pusat_status || !input.hasInvoice) return m.invoiceEditNotPusatRoute;
+  if (input.amountItemStatus !== "revision_requested") return m.invoiceEditNotRevision;
+  const invoiceError = claimInvoiceError(invoice, input.today);
+  if (invoiceError) return invoiceError;
+  const saved = input.savedInvoice;
+  if (
+    saved &&
+    (saved.number ?? "") === (invoice.number ?? "").trim() &&
+    saved.amount === invoice.amount &&
+    saved.date === invoice.date
+  ) {
+    return m.invoiceUnchanged;
+  }
+  return null;
 }
 
 /**

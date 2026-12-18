@@ -29,6 +29,7 @@ import {
   pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
+  updateClaimInvoiceAction,
   withdrawFromPusatAction,
 } from "./claim-flow";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
@@ -824,5 +825,169 @@ describe("pullBackToPusatAction", () => {
     expect(result).toEqual({ success: true });
     expect(sendClaimPulledBackToPusatEmail).toHaveBeenCalled();
     errorSpy.mockRestore();
+  });
+});
+
+describe("updateClaimInvoiceAction", () => {
+  const PUSAT = { ...CABANG, full_name: "Meriana", distributor_scope: "pusat", region_id: null };
+  const FORWARDED = {
+    ...CAMPAIGN,
+    status: "claim_submitted",
+    claim_submitted_by: "cabang-1",
+    pre_pusat_status: "approved",
+    claim_invoice_realization_id: "real-1",
+  };
+  const SAVED = { invoice_number: "INV-1", amount: 1000000, realization_date: "2026-12-01" };
+  const INPUT = { invoiceNumber: " INV-1R ", invoiceAmount: 900000, invoiceDate: "2026-12-01" };
+
+  function adminChain(data: unknown) {
+    const c: Record<string, unknown> = {};
+    c.select = vi.fn().mockReturnValue(c);
+    c.eq = vi.fn().mockReturnValue(c);
+    c.maybeSingle = vi.fn().mockResolvedValue({ data });
+    return c;
+  }
+
+  function setupEdit(
+    opts: Parameters<typeof setup>[0] & {
+      itemStatus?: string | null;
+      saved?: Record<string, unknown> | null;
+    } = {}
+  ) {
+    const { itemStatus = "revision_requested", saved = SAVED, ...rest } = opts;
+    setup({ userId: "meriana", profile: PUSAT, campaign: FORWARDED, ...rest });
+    const rpc = vi.fn().mockResolvedValue({ error: rest.rpcError ?? null });
+    vi.mocked(createAdminClient).mockReturnValue({
+      rpc,
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "claim_item_verifications") {
+          return adminChain(itemStatus ? { status: itemStatus } : null);
+        }
+        if (table === "realizations") return adminChain(saved);
+        return {};
+      }),
+    } as never);
+    vi.mocked(fetchActiveFinanceIds).mockResolvedValue(["rara"]);
+    return { rpc };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("petugas Pusat memperbaiki invoice lewat fungsi database; klaim tidak dipindah", async () => {
+    const { rpc } = setupEdit();
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("update_claim_invoice", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "meriana",
+      p_invoice_number: "INV-1R",
+      p_invoice_amount: 900000,
+      p_invoice_date: "2026-12-01",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+  });
+
+  it("Finance mendapat notifikasi lonceng berisi invoice baru", async () => {
+    setupEdit();
+    await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_invoice_updated",
+        recipientIds: ["rara"],
+        campaignId: "camp-1",
+        actorId: "meriana",
+        body: expect.stringContaining("INV-1R"),
+      })
+    );
+  });
+
+  it("cabang pengirim ditolak", async () => {
+    const { rpc } = setupEdit({ userId: "cabang-1", profile: CABANG });
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.invoiceEditNotOfficer });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("akun Pusat lain yang bukan petugas efektif ditolak", async () => {
+    const { rpc } = setupEdit({ userId: "pusat-lain" });
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.invoiceEditNotOfficer });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("admin boleh walau bukan petugas Pusat", async () => {
+    const { rpc } = setupEdit({
+      userId: "adm",
+      profile: { ...CABANG, role: "admin", distributor_id: null },
+    });
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalled();
+  });
+
+  it("ditolak bila item Nilai Invoice tidak sedang diminta revisi", async () => {
+    for (const itemStatus of ["pending", "accepted", null]) {
+      const { rpc } = setupEdit({ itemStatus });
+      const result = await updateClaimInvoiceAction("camp-1", INPUT);
+      expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.invoiceEditNotRevision });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("ditolak pada klaim lama tanpa tanda jalur Pusat dan saat masih Menunggu Pusat", async () => {
+    let r = setupEdit({ campaign: { ...FORWARDED, pre_pusat_status: null } });
+    expect(await updateClaimInvoiceAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.invoiceEditNotPusatRoute,
+    });
+    expect(r.rpc).not.toHaveBeenCalled();
+
+    r = setupEdit({ campaign: { ...FORWARDED, status: "pusat_review" } });
+    expect(await updateClaimInvoiceAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.invoiceEditStatusClosed,
+    });
+    expect(r.rpc).not.toHaveBeenCalled();
+  });
+
+  it("invoice yang sama persis dan isian tidak lengkap ditolak", async () => {
+    let r = setupEdit();
+    expect(
+      await updateClaimInvoiceAction("camp-1", {
+        invoiceNumber: "INV-1",
+        invoiceAmount: 1000000,
+        invoiceDate: "2026-12-01",
+      })
+    ).toEqual({ error: CLAIM_FLOW_MESSAGES.invoiceUnchanged });
+    expect(r.rpc).not.toHaveBeenCalled();
+
+    r = setupEdit();
+    expect(await updateClaimInvoiceAction("camp-1", { ...INPUT, invoiceAmount: 0 })).toEqual({
+      error: CLAIM_FLOW_MESSAGES.invoiceAmountInvalid,
+    });
+    expect(r.rpc).not.toHaveBeenCalled();
+  });
+
+  it("penolakan database diteruskan sebagai pesan, tanpa notifikasi", async () => {
+    setupEdit({ rpcError: { message: "Invoice hanya dapat diubah saat Finance meminta revisi" } });
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ error: "Invoice hanya dapat diubah saat Finance meminta revisi" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+  });
+
+  it("invoice tetap tersimpan walau notifikasi gagal", async () => {
+    setupEdit();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ success: true });
   });
 });

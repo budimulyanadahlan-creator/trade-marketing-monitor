@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   buildClaimForwardedToFinanceNotification,
+  buildClaimInvoiceUpdatedNotification,
   buildClaimPulledBackToPusatNotification,
   buildClaimRevisionNotification,
   buildClaimSentToPusatNotification,
@@ -155,5 +156,34 @@ describe("buildClaimPulledBackToPusatNotification", () => {
     expect(n.body.startsWith("Promo Natal")).toBe(true);
     expect(n.body).not.toContain("null");
     expect(n.body).not.toContain("oleh");
+  });
+});
+
+describe("buildClaimInvoiceUpdatedNotification", () => {
+  it("menyebut SKP, pelaku, No. Invoice, dan nilai baru", () => {
+    const n = buildClaimInvoiceUpdatedNotification({
+      skpNumber: "0012/WWI/12/2026",
+      campaignName: "Promo Natal",
+      updaterName: "Meriana",
+      invoiceNumber: "INV-2",
+      invoiceAmount: 900000,
+    });
+    expect(n.type).toBe("claim_invoice_updated");
+    expect(n.title).toBe("Invoice klaim diperbaiki");
+    expect(n.body).toContain("0012/WWI/12/2026 — Promo Natal");
+    expect(n.body).toContain("Meriana");
+    expect(n.body).toContain("INV-2");
+    expect(n.body).toContain("Rp 900.000");
+  });
+
+  it("tanpa No. SKP dan nama pelaku tetap terbaca", () => {
+    const n = buildClaimInvoiceUpdatedNotification({
+      skpNumber: null,
+      campaignName: "Promo Natal",
+      updaterName: null,
+      invoiceNumber: "INV-2",
+      invoiceAmount: 900000,
+    });
+    expect(n.body.startsWith("Promo Natal. Diperbaiki:")).toBe(true);
   });
 });
