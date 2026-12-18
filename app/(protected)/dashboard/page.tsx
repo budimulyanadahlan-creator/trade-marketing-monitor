@@ -109,7 +109,11 @@ export default async function DashboardPage({
   }
 
   // Explicit server-side scoping by role (defense-in-depth over RLS)
-  if (role === "user") {
+  // Akun Sales ber-region melihat SEMUA SKP region-nya (filter region di
+  // bawah), sama dengan daftar SKP & Rekap — bukan hanya buatannya sendiri.
+  // Keluhan East Java 2026-12-18: SKP buatan ASS tidak terhitung di Dashboard
+  // ASM padahal label cakupannya "SKP region Anda".
+  if (role === "user" && !lockedRegionId) {
     campaignQuery = campaignQuery.eq("created_by", user.id);
   } else if (role === "manager" && profile?.department_id) {
     campaignQuery = campaignQuery.eq("department_id", profile.department_id);
@@ -216,7 +220,17 @@ export default async function DashboardPage({
   ).length;
 
   // Budget vs. actual by quarter (always show all 4)
-  // budget = master_budgets.total_amount per quarter, spent = campaign actual_spent
+  // budget = master_budgets.total_amount per quarter — tetapi Master Budget
+  // bersifat nasional (tidak punya region/departemen/brand). Bila tampilan
+  // dipersempit (filter region/departemen/brand, atau cakupan akun user/
+  // manager), batang budget memakai nilai SKP disetujui dalam cakupan itu agar
+  // tidak membandingkan budget nasional dengan realisasi satu region.
+  const useSkpBudgetInChart =
+    !!effectiveRegionId ||
+    !!departmentId ||
+    !!brandId ||
+    !["admin", "superadmin", "finance"].includes(role);
+  const chartBudgetLabel = useSkpBudgetInChart ? "SKP Disetujui" : "Master Budget";
   const quarterData = [
     { quarter: "Q1", budget: 0, spent: 0 },
     { quarter: "Q2", budget: 0, spent: 0 },
@@ -225,18 +239,26 @@ export default async function DashboardPage({
   ];
 
   // Isi budget dari master_budgets (fetch all quarters tanpa filter quarter)
-  for (const b of rawAllQuarterBudgets ?? []) {
-    const q = (b.quarter as number) - 1;
-    if (q >= 0 && q < 4) quarterData[q].budget += b.total_amount ?? 0;
+  if (!useSkpBudgetInChart) {
+    for (const b of rawAllQuarterBudgets ?? []) {
+      const q = (b.quarter as number) - 1;
+      if (q >= 0 && q < 4) quarterData[q].budget += b.total_amount ?? 0;
+    }
   }
 
-  // Isi spent dari campaigns berdasarkan start_date quarter
+  // Isi spent (dan budget SKP bila cakupan dipersempit) dari campaigns
+  // berdasarkan start_date quarter
   for (const c of campaigns) {
     if (c.start_date) {
       const month = new Date(c.start_date).getMonth() + 1;
       // Fiscal Q1=Apr-Jun(4-6), Q2=Jul-Sep(7-9), Q3=Oct-Dec(10-12), Q4=Jan-Mar(1-3)
       const q = month >= 4 ? Math.ceil((month - 3) / 3) - 1 : 3;
-      if (q >= 0 && q < 4) quarterData[q].spent += c.actual_spent;
+      if (q >= 0 && q < 4) {
+        quarterData[q].spent += c.actual_spent;
+        if (useSkpBudgetInChart && APPROVED_STATUSES.includes(c.status)) {
+          quarterData[q].budget += c.requested_budget;
+        }
+      }
     }
   }
 
@@ -343,7 +365,7 @@ export default async function DashboardPage({
       {/* Charts row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">
-          <BudgetChart data={quarterData} />
+          <BudgetChart data={quarterData} budgetLabel={chartBudgetLabel} />
         </div>
         <StatusChart data={statusCounts} />
       </div>

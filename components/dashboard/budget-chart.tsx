@@ -33,11 +33,18 @@ const TOOLTIP_STYLE = {
   fontSize: "12px",
 };
 
-export function BudgetChart({ data }: { data: QuarterData[] }) {
+export function BudgetChart({
+  data,
+  budgetLabel = "Budget",
+}: {
+  data: QuarterData[];
+  /** "Master Budget" (nasional) atau "SKP Disetujui" (cakupan terfilter). */
+  budgetLabel?: string;
+}) {
   return (
     <div className="rounded-xl border border-white/10 bg-white/5 backdrop-blur-sm p-5 h-full">
       <p className="text-sm font-medium text-slate-300 mb-4">
-        Budget vs. Realisasi per Kuartal
+        {budgetLabel} vs. Realisasi per Kuartal
       </p>
       <ResponsiveContainer width="100%" height={240}>
         <BarChart data={data} margin={{ top: 0, right: 10, left: 0, bottom: 0 }}>
@@ -59,14 +66,14 @@ export function BudgetChart({ data }: { data: QuarterData[] }) {
             contentStyle={TOOLTIP_STYLE}
             formatter={(v, name) => [
               typeof v === "number" ? formatIDR(v) : String(v),
-              name === "budget" ? "Budget" : "Realisasi",
+              name === "budget" ? budgetLabel : "Realisasi",
             ]}
             cursor={{ fill: "rgba(255,255,255,0.03)" }}
           />
           <Legend
             formatter={(v) => (
               <span style={{ color: "#94a3b8", fontSize: "12px" }}>
-                {v === "budget" ? "Budget" : "Realisasi"}
+                {v === "budget" ? budgetLabel : "Realisasi"}
               </span>
             )}
           />
