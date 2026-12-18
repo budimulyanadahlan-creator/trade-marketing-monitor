@@ -301,7 +301,11 @@ export type ClaimEventAction =
   | "sent_to_pusat"
   // Petugas Pusat meneruskan klaim ke Finance (migrasi 090); claim_amount =
   // Nilai Invoice, note = No. dan Tanggal Invoice.
-  | "forwarded_to_finance";
+  | "forwarded_to_finance"
+  // Petugas Pusat mengembalikan klaim ke cabang (migrasi 091); note = catatan Pusat.
+  | "returned_to_cabang"
+  // Klaim ditarik kembali oleh pengirimnya (migrasi 091); note = tahap asal.
+  | "withdrawn";
 
 export type NotificationRow = {
   id: string;
@@ -1752,6 +1756,15 @@ export type Database = {
           p_invoice_date: string;
         };
         Returns: undefined;
+      };
+      // Migrasi 091 — keduanya mengembalikan status yang dipulihkan.
+      return_claim_to_cabang: {
+        Args: { p_campaign_id: string; p_actor_id: string; p_note: string };
+        Returns: CampaignStatus;
+      };
+      withdraw_claim_from_pusat: {
+        Args: { p_campaign_id: string; p_actor_id: string };
+        Returns: CampaignStatus;
       };
       send_claim_to_pusat: {
         Args: { p_campaign_id: string; p_actor_id: string };

@@ -9,7 +9,9 @@ import {
   pusatOfficerIds,
   pusatReviewBranchLockError,
   pusatWorklistPriority,
+  returnToCabangError,
   sendToPusatError,
+  withdrawFromPusatError,
 } from "./claim-flow-route";
 import type { AppointedUploader } from "./claim-document-uploaders";
 
@@ -239,6 +241,118 @@ describe("forwardToFinanceError", () => {
     expect(
       forwardToFinanceError({ ...base, pusatDocument: { required: false, fileCount: 0 } })
     ).toBeNull();
+  });
+});
+
+describe("returnToCabangError", () => {
+  const base = {
+    actor: { id: "meriana", role: "distributor" },
+    campaign: { status: "pusat_review" },
+    officerIds: ["meriana"],
+    note: "Faktur Pajak belum ada",
+  };
+
+  it("petugas Pusat efektif mengembalikan klaim dengan catatan", () => {
+    expect(returnToCabangError(base)).toBeNull();
+  });
+
+  it("admin boleh mengembalikan walau bukan petugas Pusat", () => {
+    for (const role of ["admin", "superadmin"]) {
+      expect(returnToCabangError({ ...base, actor: { id: "adm", role } })).toBeNull();
+    }
+  });
+
+  it("akun Pusat lain, cabang pengirim, dan Finance ditolak", () => {
+    for (const actor of [
+      { id: "pusat-lain", role: "distributor" },
+      { id: "handoko", role: "distributor" },
+      { id: "rara", role: "finance" },
+    ]) {
+      expect(returnToCabangError({ ...base, actor })).toBe(CLAIM_FLOW_MESSAGES.returnNotOfficer);
+    }
+  });
+
+  it("hanya dari Menunggu Pusat", () => {
+    for (const status of ["approved", "ongoing", "claim_submitted", "claim_verified", "paid"]) {
+      expect(returnToCabangError({ ...base, campaign: { status } })).toBe(
+        CLAIM_FLOW_MESSAGES.returnStatusClosed
+      );
+    }
+  });
+
+  it("catatan wajib — kosong atau spasi saja ditolak", () => {
+    for (const note of ["", "   ", null, undefined]) {
+      expect(returnToCabangError({ ...base, note })).toBe(CLAIM_FLOW_MESSAGES.returnNoteRequired);
+    }
+  });
+
+  it("catatan lebih dari 1.000 karakter ditolak; tepat 1.000 diterima", () => {
+    expect(returnToCabangError({ ...base, note: "x".repeat(1001) })).toBe(
+      CLAIM_FLOW_MESSAGES.returnNoteTooLong
+    );
+    expect(returnToCabangError({ ...base, note: "x".repeat(1000) })).toBeNull();
+  });
+});
+
+describe("withdrawFromPusatError", () => {
+  const base = {
+    actor: { id: "handoko", role: "distributor" },
+    campaign: { status: "pusat_review", claim_submitted_by: "handoko" },
+    accessError: null,
+  };
+
+  it("cabang pengirim menarik klaimnya selama Menunggu Pusat", () => {
+    expect(withdrawFromPusatError(base)).toBeNull();
+  });
+
+  it("hanya selama Menunggu Pusat — setelah diteruskan atau dipulihkan ditolak", () => {
+    for (const status of ["approved", "ongoing", "claim_submitted", "claim_verified", "paid"]) {
+      expect(
+        withdrawFromPusatError({ ...base, campaign: { ...base.campaign, status } })
+      ).toBe(CLAIM_FLOW_MESSAGES.withdrawStatusClosed);
+    }
+  });
+
+  it("rekan cabang dan petugas Pusat yang bukan pengirim ditolak", () => {
+    for (const id of ["rekan", "meriana"]) {
+      expect(withdrawFromPusatError({ ...base, actor: { id, role: "distributor" } })).toBe(
+        CLAIM_FLOW_MESSAGES.withdrawNotSender
+      );
+    }
+  });
+
+  it("klaim tanpa pengirim tercatat hanya bisa ditarik admin", () => {
+    const campaign = { status: "pusat_review", claim_submitted_by: null };
+    expect(withdrawFromPusatError({ ...base, campaign })).toBe(
+      CLAIM_FLOW_MESSAGES.withdrawNotSender
+    );
+    expect(
+      withdrawFromPusatError({ ...base, campaign, actor: { id: "adm", role: "admin" } })
+    ).toBeNull();
+  });
+
+  it("pengirim yang tidak lagi boleh bertindak atas SKP ditolak dengan alasan aksesnya", () => {
+    expect(
+      withdrawFromPusatError({ ...base, accessError: "SKP ini di luar region akun Anda" })
+    ).toBe("SKP ini di luar region akun Anda");
+  });
+
+  it("admin menarik klaim mana pun; alasan akses distributor tidak berlaku baginya", () => {
+    expect(
+      withdrawFromPusatError({
+        ...base,
+        actor: { id: "adm", role: "superadmin" },
+        accessError: "tidak relevan",
+      })
+    ).toBeNull();
+  });
+
+  it("Finance dan peran internal lain ditolak", () => {
+    for (const role of ["finance", "sales", "manager"]) {
+      expect(withdrawFromPusatError({ ...base, actor: { id: "x", role } })).toBe(
+        CLAIM_FLOW_MESSAGES.withdrawNotSender
+      );
+    }
   });
 });
 

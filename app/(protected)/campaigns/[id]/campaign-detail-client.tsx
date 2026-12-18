@@ -40,6 +40,7 @@ import {
   Globe,
   CalendarClock,
   LockOpen,
+  Undo2,
 } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { transferClaimHolderAction } from "@/app/actions/claim-holder";
@@ -65,12 +66,18 @@ import { specialDocumentWindowError } from "@/lib/claim-document-uploaders";
 import {
   CLAIM_FLOW_MESSAGES,
   CLAIM_INVOICE_ITEM_LABEL,
+  PUSAT_RETURN_NOTE_MAX_LENGTH,
   SEND_TO_PUSAT_STATUSES,
   claimInvoiceError,
   isPusatDocumentTypeName,
   todayInJakarta,
 } from "@/lib/claim-flow-route";
-import { forwardToFinanceAction, sendToPusatAction } from "@/app/actions/claim-flow";
+import {
+  forwardToFinanceAction,
+  returnToCabangAction,
+  sendToPusatAction,
+  withdrawFromPusatAction,
+} from "@/app/actions/claim-flow";
 import { BudgetProgress } from "@/components/budget-progress";
 import {
   addRealizationAction,
@@ -1768,6 +1775,151 @@ function SendToPusatDialog({
 }
 
 // ============================================================
+// Kembalikan ke Cabang Dialog (Alur Klaim via Pusat Fase 4)
+//
+// Petugas Pusat (atau admin) mengembalikan klaim dengan catatan wajib; status
+// SKP pulih ke status semula. Server memeriksa ulang (returnToCabangError +
+// fungsi return_claim_to_cabang).
+// ============================================================
+
+function ReturnToCabangDialog({
+  campaignId,
+  senderName,
+  open,
+  onOpenChange,
+}: {
+  campaignId: string;
+  senderName: string | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [note, setNote] = useState("");
+  const [isPending, startTransition] = useTransition();
+  const trimmed = note.trim();
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!trimmed) {
+      toast.error(CLAIM_FLOW_MESSAGES.returnNoteRequired);
+      return;
+    }
+    startTransition(async () => {
+      const result = await returnToCabangAction(campaignId, trimmed);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Klaim dikembalikan ke cabang");
+      setNote("");
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Kembalikan Klaim ke Cabang</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-slate-300">
+            Klaim dikembalikan ke {senderName ?? "cabang pengirim"} dan SKP kembali ke status
+            semula. Cabang dapat memperbaiki dokumennya lalu mengirim ulang ke Pusat.
+          </p>
+          <div className="space-y-1.5">
+            <Label htmlFor="return-note">Catatan untuk cabang</Label>
+            <Textarea
+              id="return-note"
+              placeholder="contoh: Faktur Pajak belum diunggah, rekap penjualan belum ditandatangani"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              maxLength={PUSAT_RETURN_NOTE_MAX_LENGTH}
+              rows={4}
+              required
+            />
+            <p className="text-xs text-slate-500">
+              Wajib diisi. Catatan ini tampil di SKP dan dikirim ke cabang.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onOpenChange(false)}
+              disabled={isPending}
+            >
+              Batal
+            </Button>
+            <Button type="submit" disabled={isPending || !trimmed}>
+              {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Kembalikan ke Cabang
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
+// Tarik Kembali Dialog (Alur Klaim via Pusat Fase 4)
+//
+// Akun yang mengirim klaim (atau admin) menariknya selama masih Menunggu
+// Pusat; status SKP pulih ke status semula. Server memeriksa ulang
+// (withdrawFromPusatError + fungsi withdraw_claim_from_pusat).
+// ============================================================
+
+function WithdrawFromPusatDialog({
+  campaignId,
+  open,
+  onOpenChange,
+}: {
+  campaignId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [isPending, startTransition] = useTransition();
+
+  function handleConfirm() {
+    startTransition(async () => {
+      const result = await withdrawFromPusatAction(campaignId);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Klaim ditarik kembali");
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Tarik Kembali Klaim</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2 text-sm text-slate-300">
+          <p>
+            Klaim ditarik dari Pusat dan SKP kembali ke status semula. Dokumen klaim dapat diubah
+            lagi, lalu klaim dikirim ulang ke Pusat.
+          </p>
+          <p className="text-xs text-slate-400">Pusat diberi tahu bahwa klaim ini ditarik.</p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
+            Batal
+          </Button>
+          <Button onClick={handleConfirm} disabled={isPending}>
+            {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+            Tarik Kembali
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
 // Teruskan ke Finance Dialog (Alur Klaim via Pusat Fase 3)
 //
 // Petugas Pusat mengisi No. / Nilai / Tanggal Invoice. Surat Pengantar Klaim
@@ -2271,6 +2423,8 @@ const claimEventIconMap: Record<string, React.ReactNode> = {
   holder_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
   sent_to_pusat: <Send className="h-3.5 w-3.5 text-yellow-400" />,
   forwarded_to_finance: <Send className="h-3.5 w-3.5 text-blue-400" />,
+  returned_to_cabang: <Undo2 className="h-3.5 w-3.5 text-amber-400" />,
+  withdrawn: <Undo2 className="h-3.5 w-3.5 text-slate-300" />,
   child_cancelled: <XCircle className="h-3.5 w-3.5 text-rose-400" />,
   owner_transferred: <ArrowLeftRight className="h-3.5 w-3.5 text-sky-400" />,
 };
@@ -2285,6 +2439,8 @@ const claimEventLabelMap: Record<string, string> = {
   holder_transferred: "Pemegang Klaim Dialihkan",
   sent_to_pusat: "Dikirim ke Pusat",
   forwarded_to_finance: "Diteruskan ke Finance",
+  returned_to_cabang: "Dikembalikan ke Cabang",
+  withdrawn: "Ditarik Kembali",
   child_cancelled: "Klaim Dibatalkan",
   owner_transferred: "Kepemilikan Klaim Dialihkan",
 };
@@ -2333,6 +2489,14 @@ function ClaimHistorySection({ events }: { events: ClaimEventWithActor[] }) {
                   {entry.claim_amount != null && entry.note ? " · " : ""}
                   {entry.note ?? ""}
                 </p>
+              )}
+              {entry.action === "returned_to_cabang" && entry.note && (
+                <p className="mt-1 text-sm text-slate-400 whitespace-pre-wrap">
+                  Catatan Pusat: {entry.note}
+                </p>
+              )}
+              {entry.action === "withdrawn" && entry.note && (
+                <p className="mt-1 text-sm text-slate-400">{entry.note}</p>
               )}
               {(entry.action === "item_accepted" || entry.action === "item_revision_requested") && (
                 <p className="mt-1 text-sm text-slate-400">
@@ -3032,6 +3196,32 @@ export function CampaignDetailClient({
     .filter((d) => d.files.length === 0 && !isPusatDocumentTypeName(d.name))
     .map((d) => d.name);
   const [forwardOpen, setForwardOpen] = useState(false);
+  // Fase 4: petugas Pusat (atau admin) mengembalikan klaim dengan catatan;
+  // akun yang mengirim klaim (atau admin) menariknya kembali. Keduanya hanya
+  // selama Menunggu Pusat dan memulihkan status semula. Server memeriksa ulang
+  // (returnToCabangError / withdrawFromPusatError + fungsi database 091).
+  const canReturnToCabang = canForwardToFinance;
+  const isClaimSender = !!campaign.claim_submitted_by && campaign.claim_submitted_by === userId;
+  const canWithdrawFromPusat =
+    isAtPusat &&
+    (isAdminOrSuperadmin || (userRole === "distributor" && distributorCanAct && isClaimSender));
+  const [returnOpen, setReturnOpen] = useState(false);
+  const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // Catatan pengembalian terakhir: tampil sampai klaim dikirim ulang ke Pusat
+  // (trigger mengosongkannya saat masuk Menunggu Pusat).
+  const pusatReturnNote =
+    !isAtPusat && SEND_TO_PUSAT_STATUSES.includes(campaign.status)
+      ? campaign.pusat_return_note?.trim() || null
+      : null;
+  const lastPusatReturn = pusatReturnNote
+    ? claimEvents.reduce<ClaimEventWithActor | null>(
+        (latest, e) =>
+          e.action === "returned_to_cabang" && (!latest || e.created_at > latest.created_at)
+            ? e
+            : latest,
+        null
+      )
+    : null;
 
   const canSubmitKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
@@ -3506,18 +3696,74 @@ export function CampaignDetailClient({
               {pusatStage.isOfficer
                 ? "Klaim ini menunggu Anda. Unggah Surat Pengantar Klaim di checklist dokumen di bawah, lalu isi invoice dan teruskan ke Finance. Dokumen cabang terkunci selama klaim di tahap Pusat."
                 : isAdminOrSuperadmin
-                  ? "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Sebagai admin Anda dapat meneruskannya atas nama Pusat."
+                  ? "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Sebagai admin Anda dapat meneruskan, mengembalikan, atau menariknya atas nama Pusat / cabang."
+                : canWithdrawFromPusat
+                  ? "Klaim sudah dikirim ke Pusat. Dokumen klaim tidak dapat diubah sampai Pusat meneruskannya ke Finance atau mengembalikannya. Perlu memperbaiki sesuatu? Tarik kembali klaim ini, perbaiki, lalu kirim ulang."
                 : userRole === "distributor"
                   ? "Klaim sudah dikirim ke Pusat. Dokumen klaim tidak dapat diubah sampai Pusat meneruskannya ke Finance atau mengembalikannya."
                   : "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Belum ada yang perlu dikerjakan di tahap ini."}
             </p>
           </div>
-          {canForwardToFinance && (
-            <Button size="sm" className="flex-shrink-0" onClick={() => setForwardOpen(true)}>
-              <Send className="h-4 w-4" />
-              Teruskan ke Finance
-            </Button>
+          {(canForwardToFinance || canReturnToCabang || canWithdrawFromPusat) && (
+            <div className="flex flex-shrink-0 flex-wrap justify-end gap-2">
+              {canWithdrawFromPusat && (
+                <Button size="sm" variant="outline" onClick={() => setWithdrawOpen(true)}>
+                  <Undo2 className="h-4 w-4" />
+                  Tarik Kembali
+                </Button>
+              )}
+              {canReturnToCabang && (
+                <Button size="sm" variant="outline" onClick={() => setReturnOpen(true)}>
+                  <Undo2 className="h-4 w-4" />
+                  Kembalikan ke Cabang
+                </Button>
+              )}
+              {canForwardToFinance && (
+                <Button size="sm" onClick={() => setForwardOpen(true)}>
+                  <Send className="h-4 w-4" />
+                  Teruskan ke Finance
+                </Button>
+              )}
+            </div>
           )}
+        </div>
+      )}
+      {canReturnToCabang && (
+        <ReturnToCabangDialog
+          campaignId={campaign.id}
+          senderName={claimHolderName}
+          open={returnOpen}
+          onOpenChange={setReturnOpen}
+        />
+      )}
+      {canWithdrawFromPusat && (
+        <WithdrawFromPusatDialog
+          campaignId={campaign.id}
+          open={withdrawOpen}
+          onOpenChange={setWithdrawOpen}
+        />
+      )}
+
+      {/* Alur Klaim via Pusat Fase 4: klaim dikembalikan Pusat — catatannya
+          tampil sampai klaim dikirim ulang */}
+      {pusatReturnNote && (
+        <div className="rounded-xl border border-yellow-500/40 bg-yellow-500/10 px-5 py-3 flex items-start gap-3">
+          <Undo2 className="h-4 w-4 text-yellow-300 mt-0.5 flex-shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-yellow-200">
+              Klaim dikembalikan Pusat
+              {lastPusatReturn?.actor?.full_name ? ` — oleh ${lastPusatReturn.actor.full_name}` : ""}
+              {lastPusatReturn ? ` · ${formatDate(lastPusatReturn.created_at)}` : ""}
+            </p>
+            <p className="text-sm text-yellow-100 mt-1 whitespace-pre-wrap break-words">
+              {pusatReturnNote}
+            </p>
+            <p className="text-xs text-yellow-300/80 mt-1.5">
+              {canSendToPusat
+                ? "Perbaiki sesuai catatan di atas, lalu tekan Kirim ke Pusat lagi. Catatan ini hilang setelah klaim dikirim ulang."
+                : "Catatan ini hilang setelah klaim dikirim ulang ke Pusat."}
+            </p>
+          </div>
         </div>
       )}
       {canForwardToFinance && (

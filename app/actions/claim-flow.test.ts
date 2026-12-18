@@ -8,6 +8,8 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/email", () => ({
   sendClaimSentToPusatEmail: vi.fn(),
   sendClaimForwardedToFinanceEmail: vi.fn(),
+  sendClaimReturnedToCabangEmail: vi.fn(),
+  sendClaimWithdrawnFromPusatEmail: vi.fn(),
 }));
 vi.mock("@/lib/notifications", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/notifications")>()),
@@ -21,10 +23,20 @@ vi.mock("@/lib/claim-flow-route-data", () => ({
   fetchActiveFinanceIds: vi.fn(),
 }));
 
-import { forwardToFinanceAction, sendToPusatAction } from "./claim-flow";
+import {
+  forwardToFinanceAction,
+  returnToCabangAction,
+  sendToPusatAction,
+  withdrawFromPusatAction,
+} from "./claim-flow";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
-import { sendClaimForwardedToFinanceEmail, sendClaimSentToPusatEmail } from "@/lib/email";
+import {
+  sendClaimForwardedToFinanceEmail,
+  sendClaimReturnedToCabangEmail,
+  sendClaimSentToPusatEmail,
+  sendClaimWithdrawnFromPusatEmail,
+} from "@/lib/email";
 import { insertNotifications } from "@/lib/notifications";
 import {
   fetchActiveFinanceIds,
@@ -407,6 +419,269 @@ describe("forwardToFinanceAction", () => {
 
     expect(result).toEqual({ success: true });
     expect(sendClaimForwardedToFinanceEmail).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+});
+
+describe("returnToCabangAction", () => {
+  const MERIANA = { ...CABANG, full_name: "Meriana", distributor_scope: "pusat", region_id: null };
+  const AT_PUSAT = { ...CAMPAIGN, status: "pusat_review", claim_submitted_by: "cabang-1" };
+  const NOTE = "Faktur Pajak belum ada";
+
+  function setupReturn(opts: Parameters<typeof setup>[0] = {}) {
+    const result = setup({ userId: "meriana", profile: MERIANA, campaign: AT_PUSAT, ...opts });
+    vi.mocked(fetchUserRecipients).mockResolvedValue([
+      { id: "cabang-1", email: "handoko@example.com", name: "Handoko" },
+    ]);
+    return result;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("petugas Pusat mengembalikan klaim beserta catatan lewat fungsi database", async () => {
+    const { rpc } = setupReturn();
+    const result = await returnToCabangAction("camp-1", `  ${NOTE}  `);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith("return_claim_to_cabang", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "meriana",
+      p_note: NOTE,
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns");
+  });
+
+  it("cabang pengirim mendapat notifikasi lonceng dan email berisi catatan Pusat", async () => {
+    setupReturn();
+    await returnToCabangAction("camp-1", NOTE);
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_returned_to_cabang",
+        recipientIds: ["cabang-1"],
+        campaignId: "camp-1",
+        actorId: "meriana",
+        body: expect.stringContaining(NOTE),
+      })
+    );
+    expect(fetchUserRecipients).toHaveBeenCalledWith(expect.anything(), ["cabang-1"]);
+    expect(sendClaimReturnedToCabangEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: [{ id: "cabang-1", email: "handoko@example.com", name: "Handoko" }],
+        campaignId: "camp-1",
+        returnerName: "Meriana",
+        note: NOTE,
+      })
+    );
+    // Finance tidak diberi tahu soal pengembalian.
+    expect(fetchActiveFinanceIds).not.toHaveBeenCalled();
+  });
+
+  it("tanpa catatan ditolak sebelum menyentuh database", async () => {
+    for (const note of ["", "   "]) {
+      const { rpc } = setupReturn();
+      const result = await returnToCabangAction("camp-1", note);
+
+      expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.returnNoteRequired });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("akun Pusat lain dan cabang pengirim ditolak", async () => {
+    for (const userId of ["pusat-lain", "cabang-1"]) {
+      const { rpc } = setupReturn({ userId });
+      const result = await returnToCabangAction("camp-1", NOTE);
+
+      expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.returnNotOfficer });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("admin boleh mengembalikan atas nama Pusat", async () => {
+    const { rpc } = setupReturn({
+      userId: "admin-1",
+      profile: { ...CABANG, role: "admin", distributor_id: null, region_id: null },
+    });
+    const result = await returnToCabangAction("camp-1", NOTE);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith(
+      "return_claim_to_cabang",
+      expect.objectContaining({ p_actor_id: "admin-1" })
+    );
+  });
+
+  it("klaim yang tidak sedang Menunggu Pusat ditolak", async () => {
+    const { rpc } = setupReturn({ campaign: { ...AT_PUSAT, status: "claim_submitted" } });
+    const result = await returnToCabangAction("camp-1", NOTE);
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.returnStatusClosed });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("petugas Pusat yang mengembalikan kirimannya sendiri tidak diberi tahu", async () => {
+    setupReturn({ campaign: { ...AT_PUSAT, claim_submitted_by: "meriana" } });
+    const result = await returnToCabangAction("camp-1", NOTE);
+
+    expect(result).toEqual({ success: true });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(sendClaimReturnedToCabangEmail).not.toHaveBeenCalled();
+  });
+
+  it("penolakan database diteruskan sebagai error, tanpa notifikasi", async () => {
+    setupReturn({ rpcError: { message: "Hanya klaim berstatus Menunggu Pusat" } });
+    const result = await returnToCabangAction("camp-1", NOTE);
+
+    expect(result).toEqual({ error: "Hanya klaim berstatus Menunggu Pusat" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("gagal menyimpan notifikasi atau mengirim email tidak menggagalkan pengembalian", async () => {
+    setupReturn();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(sendClaimReturnedToCabangEmail).mockRejectedValueOnce(new Error("resend down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await returnToCabangAction("camp-1", NOTE);
+
+    expect(result).toEqual({ success: true });
+    expect(sendClaimReturnedToCabangEmail).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+});
+
+describe("withdrawFromPusatAction", () => {
+  const AT_PUSAT = { ...CAMPAIGN, status: "pusat_review", claim_submitted_by: "cabang-1" };
+
+  function setupWithdraw(opts: Parameters<typeof setup>[0] = {}) {
+    return setup({ campaign: AT_PUSAT, ...opts });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("cabang pengirim menarik klaimnya lewat fungsi database", async () => {
+    const { rpc } = setupWithdraw();
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith("withdraw_claim_from_pusat", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "cabang-1",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns");
+  });
+
+  it("petugas Pusat mendapat notifikasi lonceng dan email penarikan", async () => {
+    setupWithdraw();
+    await withdrawFromPusatAction("camp-1");
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_withdrawn_from_pusat",
+        recipientIds: ["meriana"],
+        campaignId: "camp-1",
+        actorId: "cabang-1",
+        body: expect.stringContaining("Handoko"),
+      })
+    );
+    expect(sendClaimWithdrawnFromPusatEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: [{ id: "meriana", email: "meriana@example.com", name: "Meriana" }],
+        campaignId: "camp-1",
+        withdrawerName: "Handoko",
+      })
+    );
+    expect(fetchActiveFinanceIds).not.toHaveBeenCalled();
+  });
+
+  it("rekan cabang seregion yang bukan pengirim ditolak", async () => {
+    const { rpc } = setupWithdraw({ userId: "rekan-1" });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.withdrawNotSender });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("petugas Pusat yang bukan pengirim ditolak — ia memakai Kembalikan ke Cabang", async () => {
+    const { rpc } = setupWithdraw({
+      userId: "meriana",
+      profile: { ...CABANG, distributor_scope: "pusat", region_id: null },
+    });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.withdrawNotSender });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("setelah diteruskan ke Finance cabang tidak bisa menarik lagi", async () => {
+    const { rpc } = setupWithdraw({ campaign: { ...AT_PUSAT, status: "claim_submitted" } });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.withdrawStatusClosed });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("pengirim yang pindah region ditolak", async () => {
+    const { rpc } = setupWithdraw({ profile: { ...CABANG, region_id: "bdg" } });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result.error).toBe("SKP ini di luar region akun Anda");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("Finance ditolak", async () => {
+    const { rpc } = setupWithdraw({
+      userId: "rara",
+      profile: { ...CABANG, role: "finance", distributor_id: null },
+    });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.withdrawNotSender });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("admin boleh menarik klaim mana pun", async () => {
+    const { rpc } = setupWithdraw({
+      userId: "admin-1",
+      profile: { ...CABANG, role: "admin", distributor_id: null, region_id: null },
+    });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith(
+      "withdraw_claim_from_pusat",
+      expect.objectContaining({ p_actor_id: "admin-1" })
+    );
+  });
+
+  it("penolakan database diteruskan sebagai error, tanpa notifikasi", async () => {
+    setupWithdraw({ rpcError: { message: "Klaim hanya dapat ditarik kembali selama menunggu Pusat" } });
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ error: "Klaim hanya dapat ditarik kembali selama menunggu Pusat" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("gagal menyimpan notifikasi atau mengirim email tidak menggagalkan penarikan", async () => {
+    setupWithdraw();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(sendClaimWithdrawnFromPusatEmail).mockRejectedValueOnce(new Error("resend down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await withdrawFromPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(sendClaimWithdrawnFromPusatEmail).toHaveBeenCalled();
     errorSpy.mockRestore();
   });
 });

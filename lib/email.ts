@@ -1329,3 +1329,100 @@ export async function sendClaimForwardedToFinanceEmail(opts: ClaimForwardedToFin
     console.error("[Email] Some claim-forwarded-to-Finance emails failed to send:", failed);
   }
 }
+
+export interface ClaimReturnedToCabangEmailOptions {
+  to: { email: string; name: string }[];
+  campaignName: string;
+  campaignId: string;
+  skpNumber?: string | null;
+  distributorName?: string | null;
+  regionName?: string | null;
+  /** Petugas Pusat (atau admin) yang menekan Kembalikan ke Cabang. */
+  returnerName?: string | null;
+  /** Catatan wajib dari Pusat. */
+  note: string;
+}
+
+/** Petugas Pusat mengembalikan klaim → cabang pengirim (Fase 4). */
+export async function sendClaimReturnedToCabangEmail(opts: ClaimReturnedToCabangEmailOptions) {
+  if (!claimFlowEmailReady("claim returned to cabang")) return;
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[Klaim Dikembalikan] ${opts.campaignName}`,
+        html: buildClaimFlowHtml({
+          recipientName: name,
+          heading: "Klaim Dikembalikan Pusat",
+          intro:
+            "Pusat mengembalikan klaim SKP berikut. Perbaiki sesuai catatan, lalu kirim ulang ke Pusat.",
+          rows: [
+            ["Nama Campaign", opts.campaignName],
+            ["No. SKP", opts.skpNumber],
+            ["Perusahaan", opts.distributorName],
+            ["Region", opts.regionName],
+            ["Dikembalikan oleh", opts.returnerName],
+            ["Catatan Pusat", opts.note],
+          ],
+          campaignUrl,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some claim-returned-to-cabang emails failed to send:", failed);
+  }
+}
+
+export interface ClaimWithdrawnFromPusatEmailOptions {
+  to: { email: string; name: string }[];
+  campaignName: string;
+  campaignId: string;
+  skpNumber?: string | null;
+  distributorName?: string | null;
+  regionName?: string | null;
+  /** Akun pengirim (atau admin) yang menekan Tarik Kembali. */
+  withdrawerName?: string | null;
+}
+
+/** Pengirim menarik kembali klaim yang menunggu Pusat → petugas Pusat (Fase 4). */
+export async function sendClaimWithdrawnFromPusatEmail(opts: ClaimWithdrawnFromPusatEmailOptions) {
+  if (!claimFlowEmailReady("claim withdrawn from Pusat")) return;
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[Klaim Ditarik Kembali] ${opts.campaignName}`,
+        html: buildClaimFlowHtml({
+          recipientName: name,
+          heading: "Klaim Ditarik Kembali",
+          intro:
+            "Cabang menarik kembali klaim SKP berikut. Klaim tidak lagi menunggu Pusat sampai dikirim ulang.",
+          rows: [
+            ["Nama Campaign", opts.campaignName],
+            ["No. SKP", opts.skpNumber],
+            ["Perusahaan", opts.distributorName],
+            ["Region", opts.regionName],
+            ["Ditarik oleh", opts.withdrawerName],
+          ],
+          campaignUrl,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some claim-withdrawn-from-Pusat emails failed to send:", failed);
+  }
+}

@@ -15,7 +15,9 @@ import type { createAdminClient } from "@/lib/supabase/server";
 export type NotificationType =
   | "claim_revision_requested"
   | "claim_sent_to_pusat"
-  | "claim_forwarded_to_finance";
+  | "claim_forwarded_to_finance"
+  | "claim_returned_to_cabang"
+  | "claim_withdrawn_from_pusat";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -79,6 +81,43 @@ export function buildClaimForwardedToFinanceNotification(opts: {
     type: "claim_forwarded_to_finance",
     title: "Klaim siap diverifikasi",
     body: `${skp}${opts.campaignName}.${forwarder} Invoice ${opts.invoiceNumber} senilai ${amount}.`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk cabang pengirim saat petugas Pusat
+ * mengembalikan klaimnya (Alur Klaim via Pusat, Fase 4).
+ */
+export function buildClaimReturnedToCabangNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  returnerName: string | null;
+  note: string;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const returner = opts.returnerName ? ` Dikembalikan oleh ${opts.returnerName}.` : "";
+  return {
+    type: "claim_returned_to_cabang",
+    title: "Klaim dikembalikan Pusat",
+    body: `${skp}${opts.campaignName}.${returner} Catatan Pusat: ${opts.note}`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk petugas Pusat saat pengirim menarik kembali
+ * klaim yang sedang menunggunya (Alur Klaim via Pusat, Fase 4).
+ */
+export function buildClaimWithdrawnFromPusatNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  withdrawerName: string | null;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const by = opts.withdrawerName ? ` oleh ${opts.withdrawerName}` : "";
+  return {
+    type: "claim_withdrawn_from_pusat",
+    title: "Klaim ditarik kembali",
+    body: `${skp}${opts.campaignName}. Ditarik kembali${by} — klaim tidak lagi menunggu Pusat.`,
   };
 }
 

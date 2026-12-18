@@ -2,9 +2,20 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
-import { sendClaimForwardedToFinanceEmail, sendClaimSentToPusatEmail } from "@/lib/email";
+import {
+  sendClaimForwardedToFinanceEmail,
+  sendClaimReturnedToCabangEmail,
+  sendClaimSentToPusatEmail,
+  sendClaimWithdrawnFromPusatEmail,
+} from "@/lib/email";
 import { distributorClaimActionError } from "@/lib/distributor-campaign-guard";
-import { forwardToFinanceError, sendToPusatError, todayInJakarta } from "@/lib/claim-flow-route";
+import {
+  forwardToFinanceError,
+  returnToCabangError,
+  sendToPusatError,
+  todayInJakarta,
+  withdrawFromPusatError,
+} from "@/lib/claim-flow-route";
 import {
   fetchActiveFinanceIds,
   fetchMissingClaimDocumentNames,
@@ -14,7 +25,9 @@ import {
 } from "@/lib/claim-flow-route-data";
 import {
   buildClaimForwardedToFinanceNotification,
+  buildClaimReturnedToCabangNotification,
   buildClaimSentToPusatNotification,
+  buildClaimWithdrawnFromPusatNotification,
   insertNotifications,
 } from "@/lib/notifications";
 import type { DistributorScope } from "@/types/database";
@@ -23,7 +36,7 @@ import type { DistributorScope } from "@/types/database";
  * Aksi alur klaim via Pusat (plans/plan-alur-klaim-via-pusat.md).
  *
  * Aturannya di lib/claim-flow-route.ts; perpindahan statusnya dijalankan
- * fungsi database berhak layanan (migrasi 089, 090) yang memeriksa ulang
+ * fungsi database berhak layanan (migrasi 089, 090, 091) yang memeriksa ulang
  * aturan yang sama — distributor tidak punya policy UPDATE untuk perpindahan ini.
  */
 
@@ -40,6 +53,8 @@ type CampaignForSend = {
   is_national: boolean | null;
   parent_campaign_id: string | null;
   claim_owner_id: string | null;
+  /** Akun yang mengirim klaim (pemegang klaim). Hanya dipilih aksi Fase 4. */
+  claim_submitted_by?: string | null;
   distributor: { name: string | null; parent_distributor_id: string | null } | null;
   region: { name: string | null } | null;
 };
@@ -347,5 +362,278 @@ async function notifyForwardedToFinance(
     invoiceAmount: invoice.amount,
     invoiceDate: invoice.date,
     missingDocumentNames,
+  });
+}
+
+// ============================================================
+// KEMBALIKAN KE CABANG (Fase 4) — Menunggu Pusat → status semula
+// ============================================================
+
+const CAMPAIGN_SELECT_WITH_SENDER =
+  "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, claim_submitted_by, distributor:distributors(name, parent_distributor_id), region:regions(name)";
+
+/**
+ * Petugas Pusat efektif (atau admin) mengembalikan klaim ke cabang dengan
+ * catatan wajib. Fungsi database return_claim_to_cabang (migrasi 091)
+ * memulihkan status semula, menyimpan catatan di pusat_return_note, dan
+ * mencatat riwayat. Cabang pengirim diberi tahu beserta catatannya.
+ */
+export async function returnToCabangAction(campaignId: string, note: string): Promise<ActionResult> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: "Unauthorized" };
+
+    const { data: profile } = await supabase
+      .from("users")
+      .select("role, is_active, full_name")
+      .eq("id", user.id)
+      .single();
+    if (!profile?.is_active) return { error: "Akun tidak aktif" };
+
+    // RLS membatasi ke SKP yang boleh dilihat akun ini.
+    const { data: campaignRaw } = await supabase
+      .from("campaigns")
+      .select(CAMPAIGN_SELECT_WITH_SENDER)
+      .eq("id", campaignId)
+      .single();
+    if (!campaignRaw) return { error: "SKP tidak ditemukan" };
+    const campaign = campaignRaw as unknown as CampaignForSend;
+
+    const trimmedNote = typeof note === "string" ? note.trim() : "";
+
+    const admin = createAdminClient();
+    const officerIds = await fetchPusatOfficerIds(admin, {
+      distributor_id: campaign.distributor_id ?? null,
+      distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+    });
+
+    const error = returnToCabangError({
+      actor: { id: user.id, role: profile.role },
+      campaign: { status: campaign.status },
+      officerIds,
+      note: trimmedNote,
+    });
+    if (error) return { error };
+
+    const { error: rpcError } = await admin.rpc("return_claim_to_cabang", {
+      p_campaign_id: campaignId,
+      p_actor_id: user.id,
+      p_note: trimmedNote,
+    });
+    if (rpcError) return { error: rpcError.message };
+
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath("/campaigns");
+
+    // Best-effort: klaim sudah dikembalikan; gagal memberi tahu tidak membatalkannya.
+    try {
+      await notifyReturnedToCabang(admin, {
+        campaign,
+        // Pengirim yang mengembalikan klaimnya sendiri tidak perlu diberi tahu.
+        recipientIds: [campaign.claim_submitted_by ?? null].filter(
+          (id): id is string => !!id && id !== user.id
+        ),
+        actorId: user.id,
+        returnerName: profile.full_name ?? null,
+        note: trimmedNote,
+      });
+    } catch (notifyErr) {
+      console.error("[returnToCabangAction] Notification error:", notifyErr);
+    }
+
+    return { success: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
+
+/**
+ * Lonceng (+ pop-up realtime) dan email ke cabang pengirim, berisi catatan
+ * Pusat. Dua langkah ini saling lepas: gagal satu tidak membatalkan yang lain.
+ */
+async function notifyReturnedToCabang(
+  admin: ReturnType<typeof createAdminClient>,
+  opts: {
+    campaign: CampaignForSend;
+    recipientIds: string[];
+    actorId: string;
+    returnerName: string | null;
+    note: string;
+  }
+) {
+  if (opts.recipientIds.length === 0) return;
+  const { campaign } = opts;
+
+  try {
+    await insertNotifications(admin, {
+      ...buildClaimReturnedToCabangNotification({
+        skpNumber: campaign.skp_number,
+        campaignName: campaign.name,
+        returnerName: opts.returnerName,
+        note: opts.note,
+      }),
+      recipientIds: opts.recipientIds,
+      campaignId: campaign.id,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[notifyReturnedToCabang] notifications insert error:", notifErr);
+  }
+
+  const to = await fetchUserRecipients(admin, opts.recipientIds);
+  if (to.length === 0) return;
+  await sendClaimReturnedToCabangEmail({
+    to,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    skpNumber: campaign.skp_number,
+    distributorName: campaign.distributor?.name ?? null,
+    regionName: campaign.region?.name ?? null,
+    returnerName: opts.returnerName,
+    note: opts.note,
+  });
+}
+
+// ============================================================
+// TARIK KEMBALI (Fase 4) — Menunggu Pusat → status semula, oleh pengirim
+// ============================================================
+
+/**
+ * Akun yang mengirim klaim (atau admin) menariknya kembali selama masih
+ * Menunggu Pusat. Fungsi database withdraw_claim_from_pusat (migrasi 091)
+ * memulihkan status semula dan mencatat riwayat. Petugas Pusat diberi tahu
+ * supaya berhenti mengerjakannya.
+ */
+export async function withdrawFromPusatAction(campaignId: string): Promise<ActionResult> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: "Unauthorized" };
+
+    const { data: profile } = await supabase
+      .from("users")
+      .select("role, is_active, full_name, distributor_id, distributor_scope, region_id")
+      .eq("id", user.id)
+      .single();
+    if (!profile?.is_active) return { error: "Akun tidak aktif" };
+
+    // RLS membatasi ke SKP yang boleh dilihat akun ini.
+    const { data: campaignRaw } = await supabase
+      .from("campaigns")
+      .select(CAMPAIGN_SELECT_WITH_SENDER)
+      .eq("id", campaignId)
+      .single();
+    if (!campaignRaw) return { error: "SKP tidak ditemukan" };
+    const campaign = campaignRaw as unknown as CampaignForSend;
+    const distributorParentId = campaign.distributor?.parent_distributor_id ?? null;
+
+    const accessError = distributorClaimActionError(
+      {
+        id: user.id,
+        role: profile.role,
+        distributor_id: profile.distributor_id ?? null,
+        distributor_scope: (profile.distributor_scope ?? null) as DistributorScope | null,
+        region_id: profile.region_id ?? null,
+      },
+      {
+        distributor_id: campaign.distributor_id ?? null,
+        region_id: campaign.region_id ?? null,
+        distributor_parent_id: distributorParentId,
+        is_national: campaign.is_national,
+        parent_campaign_id: campaign.parent_campaign_id ?? null,
+        claim_owner_id: campaign.claim_owner_id ?? null,
+        status: campaign.status,
+      }
+    );
+
+    const error = withdrawFromPusatError({
+      actor: { id: user.id, role: profile.role },
+      campaign: {
+        status: campaign.status,
+        claim_submitted_by: campaign.claim_submitted_by ?? null,
+      },
+      accessError,
+    });
+    if (error) return { error };
+
+    const admin = createAdminClient();
+    const { error: rpcError } = await admin.rpc("withdraw_claim_from_pusat", {
+      p_campaign_id: campaignId,
+      p_actor_id: user.id,
+    });
+    if (rpcError) return { error: rpcError.message };
+
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath("/campaigns");
+
+    // Best-effort: klaim sudah ditarik; gagal memberi tahu tidak membatalkannya.
+    try {
+      const officerIds = await fetchPusatOfficerIds(admin, {
+        distributor_id: campaign.distributor_id ?? null,
+        distributor_parent_id: distributorParentId,
+      });
+      await notifyWithdrawnFromPusat(admin, {
+        campaign,
+        // Petugas Pusat yang menarik klaimnya sendiri tidak perlu diberi tahu.
+        recipientIds: officerIds.filter((id) => id !== user.id),
+        actorId: user.id,
+        withdrawerName: profile.full_name ?? null,
+      });
+    } catch (notifyErr) {
+      console.error("[withdrawFromPusatAction] Notification error:", notifyErr);
+    }
+
+    return { success: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
+
+/**
+ * Lonceng (+ pop-up realtime) dan email ke petugas Pusat efektif. Dua langkah
+ * ini saling lepas: gagal satu tidak membatalkan yang lain.
+ */
+async function notifyWithdrawnFromPusat(
+  admin: ReturnType<typeof createAdminClient>,
+  opts: {
+    campaign: CampaignForSend;
+    recipientIds: string[];
+    actorId: string;
+    withdrawerName: string | null;
+  }
+) {
+  if (opts.recipientIds.length === 0) return;
+  const { campaign } = opts;
+
+  try {
+    await insertNotifications(admin, {
+      ...buildClaimWithdrawnFromPusatNotification({
+        skpNumber: campaign.skp_number,
+        campaignName: campaign.name,
+        withdrawerName: opts.withdrawerName,
+      }),
+      recipientIds: opts.recipientIds,
+      campaignId: campaign.id,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[notifyWithdrawnFromPusat] notifications insert error:", notifErr);
+  }
+
+  const to = await fetchUserRecipients(admin, opts.recipientIds);
+  if (to.length === 0) return;
+  await sendClaimWithdrawnFromPusatEmail({
+    to,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    skpNumber: campaign.skp_number,
+    distributorName: campaign.distributor?.name ?? null,
+    regionName: campaign.region?.name ?? null,
+    withdrawerName: opts.withdrawerName,
   });
 }

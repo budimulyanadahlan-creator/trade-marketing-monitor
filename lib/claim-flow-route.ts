@@ -16,10 +16,13 @@
  * dan kunci dokumen cabang selama Menunggu Pusat.
  * Fase 3: Teruskan ke Finance (Menunggu Pusat → Klaim Diajukan) dengan
  * No. / Nilai / Tanggal Invoice dari petugas Pusat.
+ * Fase 4: Kembalikan ke Cabang (catatan wajib) dan Tarik Kembali oleh
+ * pengirim — keduanya Menunggu Pusat → status semula.
  *
  * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
- * send_claim_to_pusat, dan forward_claim_to_finance, serta trigger
- * campaigns_guard_pusat_review (migrasi 089, 090).
+ * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang, dan
+ * withdraw_claim_from_pusat, serta trigger campaigns_guard_pusat_review
+ * (migrasi 089, 090, 091).
  */
 
 import {
@@ -56,6 +59,13 @@ export const CLAIM_FLOW_MESSAGES = {
   invoiceDateFuture: "Tanggal Invoice tidak boleh lebih dari hari ini",
   pusatDocumentMissing:
     "Surat Pengantar Klaim belum diunggah — unggah dulu sebelum meneruskan ke Finance",
+  returnNotOfficer: "Hanya petugas Pusat atau admin yang dapat mengembalikan klaim ke cabang",
+  returnStatusClosed: "Hanya klaim berstatus Menunggu Pusat yang dapat dikembalikan ke cabang",
+  returnNoteRequired: "Catatan untuk cabang harus diisi",
+  returnNoteTooLong: "Catatan untuk cabang paling banyak 1.000 karakter",
+  withdrawNotSender:
+    "Hanya akun yang mengirim klaim ini atau admin yang dapat menariknya kembali",
+  withdrawStatusClosed: "Klaim hanya dapat ditarik kembali selama menunggu Pusat",
 } as const;
 
 /** ID akun petugas Pusat efektif sebuah SKP. */
@@ -165,6 +175,60 @@ export function forwardToFinanceError(input: {
   if (invoiceError) return invoiceError;
   if (input.pusatDocument.required && input.pusatDocument.fileCount === 0) {
     return m.pusatDocumentMissing;
+  }
+  return null;
+}
+
+// ============================================================
+// Kembalikan ke Cabang + Tarik Kembali (Fase 4)
+//
+// Keduanya memulihkan status semula (Disetujui / Berjalan / Dibayar) yang
+// dicatat saat klaim masuk Menunggu Pusat.
+// ============================================================
+
+/** Panjang maksimum catatan pengembalian. */
+export const PUSAT_RETURN_NOTE_MAX_LENGTH = 1000;
+
+/**
+ * Pesan penolakan Kembalikan ke Cabang, atau null jika boleh. Hanya petugas
+ * Pusat efektif atau admin, hanya dari Menunggu Pusat, catatan wajib.
+ */
+export function returnToCabangError(input: {
+  actor: { id: string; role: string };
+  campaign: { status: string };
+  officerIds: string[];
+  note: string | null | undefined;
+}): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  const { actor } = input;
+  if (!isAdminRole(actor.role) && !input.officerIds.includes(actor.id)) return m.returnNotOfficer;
+  if (input.campaign.status !== "pusat_review") return m.returnStatusClosed;
+  const note = typeof input.note === "string" ? input.note.trim() : "";
+  if (!note) return m.returnNoteRequired;
+  if (note.length > PUSAT_RETURN_NOTE_MAX_LENGTH) return m.returnNoteTooLong;
+  return null;
+}
+
+/**
+ * Pesan penolakan Tarik Kembali, atau null jika boleh. Hanya selama Menunggu
+ * Pusat, dan hanya oleh akun yang mengirim klaim itu (`claim_submitted_by`)
+ * atau admin. Rekan seregion dan petugas Pusat tidak menarik klaim orang lain
+ * — petugas Pusat memakai Kembalikan ke Cabang, yang mewajibkan catatan.
+ * `accessError` = hasil distributorClaimActionError untuk akun ini.
+ */
+export function withdrawFromPusatError(input: {
+  actor: { id: string; role: string };
+  campaign: { status: string; claim_submitted_by: string | null };
+  accessError: string | null;
+}): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  const { actor, campaign } = input;
+  if (actor.role !== "distributor" && !isAdminRole(actor.role)) return m.withdrawNotSender;
+  if (campaign.status !== "pusat_review") return m.withdrawStatusClosed;
+  if (isAdminRole(actor.role)) return null;
+  if (input.accessError) return input.accessError;
+  if (!campaign.claim_submitted_by || campaign.claim_submitted_by !== actor.id) {
+    return m.withdrawNotSender;
   }
   return null;
 }
