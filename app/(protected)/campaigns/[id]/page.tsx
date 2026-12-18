@@ -559,7 +559,14 @@ export default async function CampaignDetailPage({ params }: Props) {
   const wantsClaimRequirements =
     showClaimSection && !!campaign.promotion_category_id && !campaign.is_national;
 
-  const PUSAT_STAGE_STATUSES: CampaignStatus[] = ["approved", "ongoing", "paid", "pusat_review"];
+  // claim_submitted: tombol Tarik ke Pusat untuk petugas Pusat (Fase 5).
+  const PUSAT_STAGE_STATUSES: CampaignStatus[] = [
+    "approved",
+    "ongoing",
+    "paid",
+    "pusat_review",
+    "claim_submitted",
+  ];
   const wantsPusatStage =
     !!campaign.distributor_id &&
     !campaign.is_national &&

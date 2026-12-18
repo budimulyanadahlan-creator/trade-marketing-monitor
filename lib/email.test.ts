@@ -16,6 +16,7 @@ import {
   sendClaimHolderTransferredEmail,
   sendClaimSentToPusatEmail,
   sendClaimForwardedToFinanceEmail,
+  sendClaimPulledBackToPusatEmail,
 } from "./email";
 
 describe("sendSkpPendingDigestEmail", () => {
@@ -546,5 +547,55 @@ describe("sendClaimForwardedToFinanceEmail", () => {
     const html = mockSend.mock.calls[0][0].html as string;
     expect(html).not.toContain("<i>INV</i>");
     expect(html).toContain("&lt;i&gt;INV&lt;/i&gt;");
+  });
+});
+
+describe("sendClaimPulledBackToPusatEmail", () => {
+  const originalEnv = process.env;
+
+  const opts = {
+    to: [{ email: "finance_admin@example.com", name: "Rara" }],
+    campaignName: "Promo Lebaran",
+    campaignId: "camp-1",
+    skpNumber: "0012/WWI/12/2026",
+    distributorName: "Esham Dima Mandiri",
+    regionName: "Jakarta",
+    pullerName: "Meriana",
+  };
+
+  beforeEach(() => {
+    mockSend.mockReset();
+    mockSend.mockResolvedValue({ data: { id: "email-1" }, error: null });
+    process.env = {
+      ...originalEnv,
+      RESEND_API_KEY: "re_test_key",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
+    };
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
+    await sendClaimPulledBackToPusatEmail(opts);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim ke Finance dengan No. SKP dan nama penariknya", async () => {
+    delete process.env.SKP_EMAIL_ENABLED;
+    await sendClaimPulledBackToPusatEmail(opts);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: "finance_admin@example.com",
+        subject: "[Klaim Ditarik ke Pusat] Promo Lebaran",
+      })
+    );
+    const html = mockSend.mock.calls[0][0].html as string;
+    expect(html).toContain("0012/WWI/12/2026");
+    expect(html).toContain("Meriana");
   });
 });

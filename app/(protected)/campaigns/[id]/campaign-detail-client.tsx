@@ -70,10 +70,12 @@ import {
   SEND_TO_PUSAT_STATUSES,
   claimInvoiceError,
   isPusatDocumentTypeName,
+  isPusatRouteClaim,
   todayInJakarta,
 } from "@/lib/claim-flow-route";
 import {
   forwardToFinanceAction,
+  pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
   withdrawFromPusatAction,
@@ -1920,22 +1922,90 @@ function WithdrawFromPusatDialog({
 }
 
 // ============================================================
+// Tarik ke Pusat Dialog (Alur Klaim via Pusat Fase 5)
+//
+// Petugas Pusat (atau admin) menarik klaim yang sudah diteruskan, selama
+// Finance belum menyetujuinya; klaim kembali Menunggu Pusat dengan invoice
+// tetap tersimpan. Server memeriksa ulang (pullBackToPusatError + fungsi
+// pull_claim_back_to_pusat).
+// ============================================================
+
+function PullBackToPusatDialog({
+  campaignId,
+  open,
+  onOpenChange,
+}: {
+  campaignId: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [isPending, startTransition] = useTransition();
+
+  function handleConfirm() {
+    startTransition(async () => {
+      const result = await pullBackToPusatAction(campaignId);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Klaim ditarik ke Pusat");
+      onOpenChange(false);
+    });
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Tarik Klaim ke Pusat</DialogTitle>
+        </DialogHeader>
+        <div className="space-y-2 text-sm text-slate-300">
+          <p>
+            Klaim ditarik dari Finance dan kembali berstatus Menunggu Pusat. Invoice yang sudah
+            diisi tetap tersimpan dan dapat diubah saat klaim diteruskan lagi.
+          </p>
+          <p className="text-xs text-slate-400">
+            Keputusan verifikasi Finance atas dokumen tetap berlaku. Bila invoice diubah, Finance
+            memeriksa ulang Nilai Invoice. Finance diberi tahu bahwa klaim ini ditarik.
+          </p>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isPending}>
+            Batal
+          </Button>
+          <Button onClick={handleConfirm} disabled={isPending}>
+            {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+            Tarik ke Pusat
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ============================================================
 // Teruskan ke Finance Dialog (Alur Klaim via Pusat Fase 3)
 //
 // Petugas Pusat mengisi No. / Nilai / Tanggal Invoice. Surat Pengantar Klaim
 // yang diwajibkan kategori tetapi belum ada filenya memblokir; dokumen cabang
 // yang kurang hanya peringatan. Server memeriksa ulang (forwardToFinanceError
 // + fungsi forward_claim_to_finance).
+//
+// Fase 5: invoice siklus berjalan yang sudah tersimpan (klaim pernah
+// diteruskan lalu kembali ke Pusat) menjadi isian awal dan dapat diubah.
 // ============================================================
 
 function ForwardToFinanceDialog({
   campaignId,
+  savedInvoice,
   missingBranchDocs,
   pusatDocumentMissing,
   open,
   onOpenChange,
 }: {
   campaignId: string;
+  /** Invoice siklus berjalan yang sudah tersimpan, bila ada. */
+  savedInvoice: ClaimInvoiceInfo | null;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan). */
   missingBranchDocs: string[];
   /** Surat Pengantar Klaim diwajibkan kategori tetapi belum diunggah (pemblokir). */
@@ -1943,9 +2013,14 @@ function ForwardToFinanceDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [invoiceNumber, setInvoiceNumber] = useState("");
-  const [amount, setAmount] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState("");
+  const [invoiceNumber, setInvoiceNumber] = useState(savedInvoice?.number ?? "");
+  const [amount, setAmount] = useState(savedInvoice ? String(savedInvoice.amount) : "");
+  const [invoiceDate, setInvoiceDate] = useState(savedInvoice?.date ?? "");
+  const invoiceChanged =
+    !!savedInvoice &&
+    (invoiceNumber.trim() !== savedInvoice.number ||
+      Number(amount || "0") !== savedInvoice.amount ||
+      invoiceDate !== savedInvoice.date);
   const [isPending, startTransition] = useTransition();
   const today = todayInJakarta();
   const parsedAmount = Number(amount || "0");
@@ -1987,6 +2062,13 @@ function ForwardToFinanceDialog({
             Isi invoice yang ditagihkan untuk SKP ini. Nilai Invoice menjadi nominal klaim yang
             diverifikasi Finance.
           </p>
+          {savedInvoice && (
+            <p className="text-xs text-slate-400">
+              {invoiceChanged
+                ? "Invoice diubah — Finance akan memeriksa ulang Nilai Invoice."
+                : "Invoice yang tersimpan sudah terisi. Ubah bila perlu; bila tidak diubah, keputusan verifikasi Finance tetap berlaku."}
+            </p>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor="forward-invoice-number">No. Invoice</Label>
@@ -3207,6 +3289,14 @@ export function CampaignDetailClient({
     (isAdminOrSuperadmin || (userRole === "distributor" && distributorCanAct && isClaimSender));
   const [returnOpen, setReturnOpen] = useState(false);
   const [withdrawOpen, setWithdrawOpen] = useState(false);
+  // Fase 5: klaim yang sudah diteruskan lewat Pusat hanya dapat ditarik
+  // petugas Pusat (atau admin), selama Finance belum menyetujuinya. Cabang
+  // tidak lagi punya Batalkan Klaim di sini. Server memeriksa ulang
+  // (pullBackToPusatError + fungsi pull_claim_back_to_pusat).
+  const isForwardedViaPusat = !isNational && isPusatRouteClaim(campaign);
+  const canPullBackToPusat =
+    isForwardedViaPusat && (pusatStage.isOfficer || isAdminOrSuperadmin);
+  const [pullBackOpen, setPullBackOpen] = useState(false);
   // Catatan pengembalian terakhir: tampil sampai klaim dikirim ulang ke Pusat
   // (trigger mengosongkannya saat masuk Menunggu Pusat).
   const pusatReturnNote =
@@ -3244,6 +3334,8 @@ export function CampaignDetailClient({
     ["distributor", "admin", "superadmin"].includes(userRole) &&
     distributorCanAct &&
     !holderLocked &&
+    // Klaim jalur Pusat ditarik lewat Tarik ke Pusat, bukan dibatalkan.
+    !isForwardedViaPusat &&
     campaign.status === "claim_submitted";
 
   const canApproveClaim =
@@ -3744,6 +3836,41 @@ export function CampaignDetailClient({
         />
       )}
 
+      {/* Alur Klaim via Pusat Fase 5: klaim sudah diteruskan Pusat ke Finance.
+          Petugas Pusat / admin dapat menariknya; cabang diberi tahu kenapa
+          tidak ada tombol batal. Finance dan peran lain tidak perlu banner. */}
+      {isForwardedViaPusat && (canPullBackToPusat || userRole === "distributor") && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-5 py-3 flex items-start gap-3">
+          <Send className="h-4 w-4 text-sky-300 mt-0.5 flex-shrink-0" />
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-sky-200">Klaim sudah diteruskan ke Finance</p>
+            <p className="text-xs text-sky-300/80 mt-0.5">
+              {canPullBackToPusat
+                ? "Perlu memperbaiki invoice atau Surat Pengantar Klaim? Tarik klaim ini ke Pusat selama Finance belum menyetujuinya, perbaiki, lalu teruskan lagi."
+                : "Klaim sedang diverifikasi Finance. Setelah diteruskan, hanya petugas Pusat yang dapat menarik klaim ini kembali — hubungi Pusat bila ada yang perlu diperbaiki."}
+            </p>
+          </div>
+          {canPullBackToPusat && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="flex-shrink-0"
+              onClick={() => setPullBackOpen(true)}
+            >
+              <Undo2 className="h-4 w-4" />
+              Tarik ke Pusat
+            </Button>
+          )}
+        </div>
+      )}
+      {canPullBackToPusat && (
+        <PullBackToPusatDialog
+          campaignId={campaign.id}
+          open={pullBackOpen}
+          onOpenChange={setPullBackOpen}
+        />
+      )}
+
       {/* Alur Klaim via Pusat Fase 4: klaim dikembalikan Pusat — catatannya
           tampil sampai klaim dikirim ulang */}
       {pusatReturnNote && (
@@ -3769,6 +3896,7 @@ export function CampaignDetailClient({
       {canForwardToFinance && (
         <ForwardToFinanceDialog
           campaignId={campaign.id}
+          savedInvoice={claimInvoice ?? null}
           missingBranchDocs={forwardMissingBranchDocs}
           pusatDocumentMissing={pusatDocumentMissing}
           open={forwardOpen}

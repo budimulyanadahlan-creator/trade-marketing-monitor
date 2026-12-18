@@ -20,6 +20,7 @@ import {
   claimHolderActionError,
   distributorClaimActionError,
 } from "@/lib/distributor-campaign-guard";
+import { cancelClaimPusatRouteError } from "@/lib/claim-flow-route";
 import { claimSubmittedCreatorId, nationalParentActivityError } from "@/lib/national-skp";
 import type { CampaignStatus, DistributorScope } from "@/types/database";
 
@@ -351,7 +352,9 @@ export async function cancelKlaimAction(
 
     const { data: campaign } = await supabase
       .from("campaigns")
-      .select("id, status, distributor_id, region_id, claim_submitted_by, parent_campaign_id, claim_owner_id")
+      .select(
+        "id, status, distributor_id, region_id, claim_submitted_by, parent_campaign_id, claim_owner_id, pre_pusat_status"
+      )
       .eq("id", campaignId)
       .single();
 
@@ -373,6 +376,15 @@ export async function cancelKlaimAction(
         error: "Hanya SKP berstatus Klaim Diajukan yang dapat dibatalkan",
       };
     }
+
+    // Alur Klaim via Pusat Fase 5: klaim yang diteruskan lewat Pusat tidak
+    // dibatalkan dari sini (juga oleh admin) — petugas Pusat menariknya lewat
+    // Tarik ke Pusat. Trigger database menolak hal yang sama untuk cabang.
+    const pusatRouteError = cancelClaimPusatRouteError({
+      status: campaign.status,
+      pre_pusat_status: campaign.pre_pusat_status ?? null,
+    });
+    if (pusatRouteError) return { error: pusatRouteError };
 
     // Fase 9: hanya pemegang klaim (dan admin) yang boleh membatalkan.
     const holderError = claimHolderActionError(

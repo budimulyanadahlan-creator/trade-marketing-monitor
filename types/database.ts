@@ -1766,6 +1766,10 @@ export type Database = {
         Args: { p_campaign_id: string; p_actor_id: string };
         Returns: CampaignStatus;
       };
+      pull_claim_back_to_pusat: {
+        Args: { p_campaign_id: string; p_actor_id: string };
+        Returns: undefined;
+      };
       send_claim_to_pusat: {
         Args: { p_campaign_id: string; p_actor_id: string };
         Returns: undefined;

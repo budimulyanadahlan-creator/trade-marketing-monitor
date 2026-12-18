@@ -10,6 +10,7 @@ vi.mock("@/lib/email", () => ({
   sendClaimForwardedToFinanceEmail: vi.fn(),
   sendClaimReturnedToCabangEmail: vi.fn(),
   sendClaimWithdrawnFromPusatEmail: vi.fn(),
+  sendClaimPulledBackToPusatEmail: vi.fn(),
 }));
 vi.mock("@/lib/notifications", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/notifications")>()),
@@ -25,6 +26,7 @@ vi.mock("@/lib/claim-flow-route-data", () => ({
 
 import {
   forwardToFinanceAction,
+  pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
   withdrawFromPusatAction,
@@ -33,6 +35,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { revalidatePath } from "next/cache";
 import {
   sendClaimForwardedToFinanceEmail,
+  sendClaimPulledBackToPusatEmail,
   sendClaimReturnedToCabangEmail,
   sendClaimSentToPusatEmail,
   sendClaimWithdrawnFromPusatEmail,
@@ -682,6 +685,144 @@ describe("withdrawFromPusatAction", () => {
 
     expect(result).toEqual({ success: true });
     expect(sendClaimWithdrawnFromPusatEmail).toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+});
+
+describe("pullBackToPusatAction", () => {
+  const PUSAT = { ...CABANG, full_name: "Meriana", distributor_scope: "pusat", region_id: null };
+  const FORWARDED = {
+    ...CAMPAIGN,
+    status: "claim_submitted",
+    claim_submitted_by: "cabang-1",
+    pre_pusat_status: "approved",
+  };
+
+  function setupPull(opts: Parameters<typeof setup>[0] = {}) {
+    const result = setup({ userId: "meriana", profile: PUSAT, campaign: FORWARDED, ...opts });
+    vi.mocked(fetchActiveFinanceIds).mockResolvedValue(["rara"]);
+    vi.mocked(fetchUserRecipients).mockResolvedValue([
+      { id: "rara", email: "finance_admin@example.com", name: "Rara" },
+    ]);
+    return result;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("petugas Pusat menarik klaim yang sudah diteruskan lewat fungsi database", async () => {
+    const { rpc } = setupPull();
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith("pull_claim_back_to_pusat", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "meriana",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns");
+  });
+
+  it("Finance mendapat notifikasi lonceng dan email penarikan", async () => {
+    setupPull();
+    await pullBackToPusatAction("camp-1");
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_pulled_back_to_pusat",
+        recipientIds: ["rara"],
+        campaignId: "camp-1",
+        actorId: "meriana",
+        body: expect.stringContaining("Meriana"),
+      })
+    );
+    expect(sendClaimPulledBackToPusatEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: [{ id: "rara", email: "finance_admin@example.com", name: "Rara" }],
+        campaignId: "camp-1",
+        pullerName: "Meriana",
+      })
+    );
+  });
+
+  it("cabang pengirim ditolak — setelah diteruskan hanya Pusat yang menarik", async () => {
+    const { rpc } = setupPull({ userId: "cabang-1", profile: CABANG });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pullNotOfficer });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("akun Pusat lain yang bukan petugas efektif ditolak", async () => {
+    const { rpc } = setupPull({ userId: "pusat-lain" });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pullNotOfficer });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("Finance ditolak", async () => {
+    const { rpc } = setupPull({
+      userId: "rara",
+      profile: { ...CABANG, role: "finance", distributor_id: null },
+    });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pullNotOfficer });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("ditolak setelah Finance menyetujui klaim", async () => {
+    const { rpc } = setupPull({ campaign: { ...FORWARDED, status: "claim_verified" } });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pullAlreadyVerified });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("Klaim Diajukan yang tidak lewat Pusat ditolak", async () => {
+    const { rpc } = setupPull({ campaign: { ...FORWARDED, pre_pusat_status: null } });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pullNotPusatRoute });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("admin boleh menarik atas nama Pusat", async () => {
+    const { rpc } = setupPull({
+      userId: "admin-1",
+      profile: { ...CABANG, role: "admin", distributor_id: null, region_id: null },
+    });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledWith(
+      "pull_claim_back_to_pusat",
+      expect.objectContaining({ p_actor_id: "admin-1" })
+    );
+  });
+
+  it("penolakan database diteruskan sebagai error, tanpa notifikasi", async () => {
+    setupPull({ rpcError: { message: "Klaim sudah disetujui Finance — tidak dapat ditarik ke Pusat" } });
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ error: "Klaim sudah disetujui Finance — tidak dapat ditarik ke Pusat" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("gagal menyimpan notifikasi atau mengirim email tidak menggagalkan penarikan", async () => {
+    setupPull();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(sendClaimPulledBackToPusatEmail).mockRejectedValueOnce(new Error("resend down"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await pullBackToPusatAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(sendClaimPulledBackToPusatEmail).toHaveBeenCalled();
     errorSpy.mockRestore();
   });
 });

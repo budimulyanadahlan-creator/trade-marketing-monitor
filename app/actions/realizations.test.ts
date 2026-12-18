@@ -25,6 +25,7 @@ import {
 } from "./realizations";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { DISTRIBUTOR_GUARD_MESSAGES } from "@/lib/distributor-campaign-guard";
+import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 import { revalidatePath } from "next/cache";
 import { sendClaimSubmittedEmail, sendMarkedAsPaidEmail, sendClaimApprovedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
@@ -514,6 +515,24 @@ describe("cancelKlaimAction", () => {
     const result = await cancelKlaimAction("camp-1");
     expect(result.error).toMatch(/pemegang klaim/i);
     expect(campaignsChain.update).not.toHaveBeenCalled();
+  });
+
+  it("menolak membatalkan klaim yang diteruskan lewat Pusat — untuk pemegang klaim maupun admin", async () => {
+    const campaign = {
+      id: "camp-1",
+      status: "claim_submitted",
+      name: "Promo A",
+      created_by: "creator-1",
+      distributor_id: "dist-co-1",
+      claim_submitted_by: "dist-1",
+      pre_pusat_status: "approved",
+    };
+    for (const role of ["distributor", "admin"]) {
+      const { campaignsChain } = setupMocks({ role, campaign });
+      const result = await cancelKlaimAction("camp-1");
+      expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.cancelPusatRoute });
+      expect(campaignsChain.update).not.toHaveBeenCalled();
+    }
   });
 
   it("distributor happy path: reverts campaign to ongoing, clears claim fields, logs history", async () => {

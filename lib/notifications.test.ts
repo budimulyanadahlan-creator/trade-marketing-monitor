@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
   buildClaimForwardedToFinanceNotification,
+  buildClaimPulledBackToPusatNotification,
   buildClaimRevisionNotification,
   buildClaimSentToPusatNotification,
   insertNotifications,
@@ -128,5 +129,31 @@ describe("buildClaimForwardedToFinanceNotification", () => {
     expect(n.body.startsWith("Promo Natal")).toBe(true);
     expect(n.body).not.toContain("null");
     expect(n.body).not.toContain("Diteruskan oleh");
+  });
+});
+
+describe("buildClaimPulledBackToPusatNotification", () => {
+  it("memuat No. SKP, nama campaign, dan penariknya", () => {
+    const n = buildClaimPulledBackToPusatNotification({
+      skpNumber: "0012/WWI/12/2026",
+      campaignName: "Promo Natal",
+      pullerName: "Meriana",
+    });
+    expect(n.type).toBe("claim_pulled_back_to_pusat");
+    expect(n.title).toBe("Klaim ditarik ke Pusat");
+    expect(n.body).toContain("0012/WWI/12/2026");
+    expect(n.body).toContain("Promo Natal");
+    expect(n.body).toContain("oleh Meriana");
+  });
+
+  it("tanpa No. SKP dan nama penarik tetap terbaca", () => {
+    const n = buildClaimPulledBackToPusatNotification({
+      skpNumber: null,
+      campaignName: "Promo Natal",
+      pullerName: null,
+    });
+    expect(n.body.startsWith("Promo Natal")).toBe(true);
+    expect(n.body).not.toContain("null");
+    expect(n.body).not.toContain("oleh");
   });
 });

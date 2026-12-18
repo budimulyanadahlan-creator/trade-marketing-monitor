@@ -17,7 +17,8 @@ export type NotificationType =
   | "claim_sent_to_pusat"
   | "claim_forwarded_to_finance"
   | "claim_returned_to_cabang"
-  | "claim_withdrawn_from_pusat";
+  | "claim_withdrawn_from_pusat"
+  | "claim_pulled_back_to_pusat";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -118,6 +119,24 @@ export function buildClaimWithdrawnFromPusatNotification(opts: {
     type: "claim_withdrawn_from_pusat",
     title: "Klaim ditarik kembali",
     body: `${skp}${opts.campaignName}. Ditarik kembali${by} — klaim tidak lagi menunggu Pusat.`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk Finance saat petugas Pusat menarik klaim yang
+ * sudah diteruskan (Alur Klaim via Pusat, Fase 5).
+ */
+export function buildClaimPulledBackToPusatNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  pullerName: string | null;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const by = opts.pullerName ? ` oleh ${opts.pullerName}` : "";
+  return {
+    type: "claim_pulled_back_to_pusat",
+    title: "Klaim ditarik ke Pusat",
+    body: `${skp}${opts.campaignName}. Ditarik${by} — klaim tidak perlu diverifikasi sampai Pusat meneruskannya lagi.`,
   };
 }
 

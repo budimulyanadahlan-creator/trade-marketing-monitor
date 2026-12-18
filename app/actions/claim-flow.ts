@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "@/lib/supabase/server";
 import {
   sendClaimForwardedToFinanceEmail,
+  sendClaimPulledBackToPusatEmail,
   sendClaimReturnedToCabangEmail,
   sendClaimSentToPusatEmail,
   sendClaimWithdrawnFromPusatEmail,
@@ -11,6 +12,7 @@ import {
 import { distributorClaimActionError } from "@/lib/distributor-campaign-guard";
 import {
   forwardToFinanceError,
+  pullBackToPusatError,
   returnToCabangError,
   sendToPusatError,
   todayInJakarta,
@@ -25,6 +27,7 @@ import {
 } from "@/lib/claim-flow-route-data";
 import {
   buildClaimForwardedToFinanceNotification,
+  buildClaimPulledBackToPusatNotification,
   buildClaimReturnedToCabangNotification,
   buildClaimSentToPusatNotification,
   buildClaimWithdrawnFromPusatNotification,
@@ -36,7 +39,7 @@ import type { DistributorScope } from "@/types/database";
  * Aksi alur klaim via Pusat (plans/plan-alur-klaim-via-pusat.md).
  *
  * Aturannya di lib/claim-flow-route.ts; perpindahan statusnya dijalankan
- * fungsi database berhak layanan (migrasi 089, 090, 091) yang memeriksa ulang
+ * fungsi database berhak layanan (migrasi 089–092) yang memeriksa ulang
  * aturan yang sama — distributor tidak punya policy UPDATE untuk perpindahan ini.
  */
 
@@ -55,6 +58,8 @@ type CampaignForSend = {
   claim_owner_id: string | null;
   /** Akun yang mengirim klaim (pemegang klaim). Hanya dipilih aksi Fase 4. */
   claim_submitted_by?: string | null;
+  /** Status asal sebelum Kirim ke Pusat. Hanya dipilih aksi Fase 5. */
+  pre_pusat_status?: string | null;
   distributor: { name: string | null; parent_distributor_id: string | null } | null;
   region: { name: string | null } | null;
 };
@@ -635,5 +640,125 @@ async function notifyWithdrawnFromPusat(
     distributorName: campaign.distributor?.name ?? null,
     regionName: campaign.region?.name ?? null,
     withdrawerName: opts.withdrawerName,
+  });
+}
+
+// ============================================================
+// TARIK KE PUSAT (Fase 5) — Klaim Diajukan (jalur Pusat) → Menunggu Pusat
+// ============================================================
+
+/**
+ * Petugas Pusat efektif (atau admin) menarik klaim yang sudah diteruskan,
+ * selama Finance belum menyetujuinya. Fungsi database pull_claim_back_to_pusat
+ * (migrasi 092) memindah status dan mencatat riwayat; invoice dan keputusan
+ * verifikasi tetap tersimpan. Finance diberi tahu supaya berhenti memeriksanya.
+ */
+export async function pullBackToPusatAction(campaignId: string): Promise<ActionResult> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: "Unauthorized" };
+
+    const { data: profile } = await supabase
+      .from("users")
+      .select("role, is_active, full_name")
+      .eq("id", user.id)
+      .single();
+    if (!profile?.is_active) return { error: "Akun tidak aktif" };
+
+    // RLS membatasi ke SKP yang boleh dilihat akun ini.
+    const { data: campaignRaw } = await supabase
+      .from("campaigns")
+      .select(`${CAMPAIGN_SELECT_WITH_SENDER}, pre_pusat_status`)
+      .eq("id", campaignId)
+      .single();
+    if (!campaignRaw) return { error: "SKP tidak ditemukan" };
+    const campaign = campaignRaw as unknown as CampaignForSend;
+
+    const admin = createAdminClient();
+    const officerIds = await fetchPusatOfficerIds(admin, {
+      distributor_id: campaign.distributor_id ?? null,
+      distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+    });
+
+    const error = pullBackToPusatError({
+      actor: { id: user.id, role: profile.role },
+      campaign: {
+        status: campaign.status,
+        pre_pusat_status: campaign.pre_pusat_status ?? null,
+      },
+      officerIds,
+    });
+    if (error) return { error };
+
+    const { error: rpcError } = await admin.rpc("pull_claim_back_to_pusat", {
+      p_campaign_id: campaignId,
+      p_actor_id: user.id,
+    });
+    if (rpcError) return { error: rpcError.message };
+
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath("/campaigns");
+
+    // Best-effort: klaim sudah ditarik; gagal memberi tahu tidak membatalkannya.
+    try {
+      await notifyPulledBackToPusat(admin, {
+        campaign,
+        actorId: user.id,
+        pullerName: profile.full_name ?? null,
+      });
+    } catch (notifyErr) {
+      console.error("[pullBackToPusatAction] Notification error:", notifyErr);
+    }
+
+    return { success: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
+
+/**
+ * Lonceng (+ pop-up realtime) dan email ke semua akun Finance aktif. Dua
+ * langkah ini saling lepas: gagal satu tidak membatalkan yang lain.
+ */
+async function notifyPulledBackToPusat(
+  admin: ReturnType<typeof createAdminClient>,
+  opts: {
+    campaign: CampaignForSend;
+    actorId: string;
+    pullerName: string | null;
+  }
+) {
+  const { campaign } = opts;
+  const recipientIds = (await fetchActiveFinanceIds(admin)).filter((id) => id !== opts.actorId);
+  if (recipientIds.length === 0) return;
+
+  try {
+    await insertNotifications(admin, {
+      ...buildClaimPulledBackToPusatNotification({
+        skpNumber: campaign.skp_number,
+        campaignName: campaign.name,
+        pullerName: opts.pullerName,
+      }),
+      recipientIds,
+      campaignId: campaign.id,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[notifyPulledBackToPusat] notifications insert error:", notifErr);
+  }
+
+  const to = await fetchUserRecipients(admin, recipientIds);
+  if (to.length === 0) return;
+  await sendClaimPulledBackToPusatEmail({
+    to,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    skpNumber: campaign.skp_number,
+    distributorName: campaign.distributor?.name ?? null,
+    regionName: campaign.region?.name ?? null,
+    pullerName: opts.pullerName,
   });
 }

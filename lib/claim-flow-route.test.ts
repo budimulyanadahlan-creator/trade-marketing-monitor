@@ -1,11 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
   CLAIM_FLOW_MESSAGES,
+  cancelClaimPusatRouteError,
   claimFlowRoute,
   claimInvoiceError,
   forwardToFinanceError,
   isPusatDocumentTypeName,
+  isPusatRouteClaim,
   todayInJakarta,
+  pullBackToPusatError,
   pusatOfficerIds,
   pusatReviewBranchLockError,
   pusatWorklistPriority,
@@ -353,6 +356,98 @@ describe("withdrawFromPusatError", () => {
         CLAIM_FLOW_MESSAGES.withdrawNotSender
       );
     }
+  });
+});
+
+describe("isPusatRouteClaim", () => {
+  it("Klaim Diajukan dengan status asal tercatat = diteruskan lewat Pusat", () => {
+    expect(isPusatRouteClaim({ status: "claim_submitted", pre_pusat_status: "approved" })).toBe(true);
+    expect(isPusatRouteClaim({ status: "claim_submitted", pre_pusat_status: "paid" })).toBe(true);
+  });
+
+  it("Klaim Diajukan lama / jalur langsung (tanpa status asal) bukan jalur Pusat", () => {
+    expect(isPusatRouteClaim({ status: "claim_submitted", pre_pusat_status: null })).toBe(false);
+    expect(isPusatRouteClaim({ status: "claim_submitted" })).toBe(false);
+  });
+
+  it("status lain tidak dihitung, walau status asal masih tercatat", () => {
+    for (const status of ["pusat_review", "claim_verified", "ready_to_pay", "paid", "ongoing"]) {
+      expect(isPusatRouteClaim({ status, pre_pusat_status: "approved" })).toBe(false);
+    }
+  });
+});
+
+describe("pullBackToPusatError", () => {
+  const base = {
+    actor: { id: "meriana", role: "distributor" },
+    campaign: { status: "claim_submitted", pre_pusat_status: "approved" },
+    officerIds: ["meriana"],
+  };
+
+  it("petugas Pusat efektif menarik klaim yang sudah diteruskan", () => {
+    expect(pullBackToPusatError(base)).toBeNull();
+  });
+
+  it("admin dan superadmin boleh walau bukan petugas Pusat", () => {
+    for (const role of ["admin", "superadmin"]) {
+      expect(pullBackToPusatError({ ...base, actor: { id: "adm", role } })).toBeNull();
+    }
+  });
+
+  it("cabang pengirim, akun Pusat lain, dan Finance ditolak", () => {
+    for (const actor of [
+      { id: "handoko", role: "distributor" },
+      { id: "pusat-lain", role: "distributor" },
+      { id: "rara", role: "finance" },
+    ]) {
+      expect(pullBackToPusatError({ ...base, actor })).toBe(CLAIM_FLOW_MESSAGES.pullNotOfficer);
+    }
+  });
+
+  it("ditolak setelah Finance menyetujui klaim (Terverifikasi dan seterusnya)", () => {
+    for (const status of ["claim_verified", "ready_to_pay", "paid", "completed"]) {
+      expect(
+        pullBackToPusatError({ ...base, campaign: { ...base.campaign, status } })
+      ).toBe(CLAIM_FLOW_MESSAGES.pullAlreadyVerified);
+      // Admin pun tidak lewat jalur ini.
+      expect(
+        pullBackToPusatError({
+          ...base,
+          actor: { id: "adm", role: "admin" },
+          campaign: { ...base.campaign, status },
+        })
+      ).toBe(CLAIM_FLOW_MESSAGES.pullAlreadyVerified);
+    }
+  });
+
+  it("hanya dari Klaim Diajukan — belum dikirim atau masih Menunggu Pusat ditolak", () => {
+    for (const status of ["approved", "ongoing", "pusat_review"]) {
+      expect(
+        pullBackToPusatError({ ...base, campaign: { ...base.campaign, status } })
+      ).toBe(CLAIM_FLOW_MESSAGES.pullStatusClosed);
+    }
+  });
+
+  it("Klaim Diajukan yang tidak lewat Pusat (klaim lama / jalur langsung) ditolak", () => {
+    expect(
+      pullBackToPusatError({
+        ...base,
+        campaign: { status: "claim_submitted", pre_pusat_status: null },
+      })
+    ).toBe(CLAIM_FLOW_MESSAGES.pullNotPusatRoute);
+  });
+});
+
+describe("cancelClaimPusatRouteError", () => {
+  it("klaim jalur Pusat yang sudah diteruskan tidak dibatalkan lewat Batalkan Klaim", () => {
+    expect(
+      cancelClaimPusatRouteError({ status: "claim_submitted", pre_pusat_status: "ongoing" })
+    ).toBe(CLAIM_FLOW_MESSAGES.cancelPusatRoute);
+  });
+
+  it("klaim lama tetap boleh dibatalkan seperti biasa", () => {
+    expect(cancelClaimPusatRouteError({ status: "claim_submitted", pre_pusat_status: null })).toBeNull();
+    expect(cancelClaimPusatRouteError({ status: "claim_submitted" })).toBeNull();
   });
 });
 

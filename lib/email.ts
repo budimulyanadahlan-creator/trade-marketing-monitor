@@ -1426,3 +1426,50 @@ export async function sendClaimWithdrawnFromPusatEmail(opts: ClaimWithdrawnFromP
     console.error("[Email] Some claim-withdrawn-from-Pusat emails failed to send:", failed);
   }
 }
+
+export interface ClaimPulledBackToPusatEmailOptions {
+  to: { email: string; name: string }[];
+  campaignName: string;
+  campaignId: string;
+  skpNumber?: string | null;
+  distributorName?: string | null;
+  regionName?: string | null;
+  /** Petugas Pusat (atau admin) yang menekan Tarik ke Pusat. */
+  pullerName?: string | null;
+}
+
+/** Petugas Pusat menarik klaim yang sudah diteruskan → semua akun Finance aktif (Fase 5). */
+export async function sendClaimPulledBackToPusatEmail(opts: ClaimPulledBackToPusatEmailOptions) {
+  if (!claimFlowEmailReady("claim pulled back to Pusat")) return;
+
+  const campaignUrl = `${APP_URL}/campaigns/${opts.campaignId}`;
+
+  const results = await Promise.allSettled(
+    opts.to.map(({ email, name }) =>
+      resend.emails.send({
+        from: FROM_EMAIL,
+        to: email,
+        subject: `[Klaim Ditarik ke Pusat] ${opts.campaignName}`,
+        html: buildClaimFlowHtml({
+          recipientName: name,
+          heading: "Klaim Ditarik ke Pusat",
+          intro:
+            "Pusat distributor menarik kembali klaim SKP berikut. Klaim tidak perlu diverifikasi sampai Pusat meneruskannya lagi; keputusan verifikasi yang sudah ada tetap tersimpan.",
+          rows: [
+            ["Nama Campaign", opts.campaignName],
+            ["No. SKP", opts.skpNumber],
+            ["Perusahaan", opts.distributorName],
+            ["Region", opts.regionName],
+            ["Ditarik oleh", opts.pullerName],
+          ],
+          campaignUrl,
+        }),
+      })
+    )
+  );
+
+  const failed = results.filter((r) => r.status === "rejected");
+  if (failed.length > 0) {
+    console.error("[Email] Some claim-pulled-back-to-Pusat emails failed to send:", failed);
+  }
+}

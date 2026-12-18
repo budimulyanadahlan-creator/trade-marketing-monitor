@@ -285,11 +285,14 @@ begin
   if v_row.claim_amount is distinct from 1250000 or v_row.actual_spent is distinct from v_spent0 + 1250000 then
     raise exception 'GAGAL: claim_amount dan realisasi SKP harus mengikuti Nilai Invoice terbaru';
   end if;
-  if not exists (
-    select 1 from public.claim_item_verifications
-     where campaign_id = v_skp and item_type = 'amount' and status = 'accepted'
-  ) then
-    raise exception 'GAGAL: keputusan verifikasi siklus yang sama tidak boleh hilang';
+  -- Item nominal tetap ada (tidak dihapus / digandakan). Statusnya setelah
+  -- invoice berubah diatur migrasi 092 (kembali menunggu) dan diuji di
+  -- supabase/tests/092_pusat_pull_back.sql.
+  select count(*) into v_n
+    from public.claim_item_verifications
+   where campaign_id = v_skp and item_type = 'amount';
+  if v_n <> 1 then
+    raise exception 'GAGAL: item verifikasi nominal siklus yang sama harus tetap satu (ada %)', v_n;
   end if;
   raise notice 'D LOLOS: admin meneruskan; baris invoice diperbarui, tidak dobel';
 

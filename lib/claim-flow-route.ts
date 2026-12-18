@@ -18,11 +18,13 @@
  * No. / Nilai / Tanggal Invoice dari petugas Pusat.
  * Fase 4: Kembalikan ke Cabang (catatan wajib) dan Tarik Kembali oleh
  * pengirim — keduanya Menunggu Pusat → status semula.
+ * Fase 5: Tarik ke Pusat oleh petugas Pusat setelah klaim diteruskan (Klaim
+ * Diajukan jalur Pusat → Menunggu Pusat), selama belum Terverifikasi.
  *
  * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
- * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang, dan
- * withdraw_claim_from_pusat, serta trigger campaigns_guard_pusat_review
- * (migrasi 089, 090, 091).
+ * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang,
+ * withdraw_claim_from_pusat, dan pull_claim_back_to_pusat, serta trigger
+ * campaigns_guard_pusat_review (migrasi 089, 090, 091, 092).
  */
 
 import {
@@ -66,6 +68,12 @@ export const CLAIM_FLOW_MESSAGES = {
   withdrawNotSender:
     "Hanya akun yang mengirim klaim ini atau admin yang dapat menariknya kembali",
   withdrawStatusClosed: "Klaim hanya dapat ditarik kembali selama menunggu Pusat",
+  pullNotOfficer: "Hanya petugas Pusat atau admin yang dapat menarik klaim ke Pusat",
+  pullAlreadyVerified: "Klaim sudah disetujui Finance — tidak dapat ditarik ke Pusat",
+  pullStatusClosed: "Hanya klaim yang sudah diteruskan ke Finance yang dapat ditarik ke Pusat",
+  pullNotPusatRoute: "Klaim ini tidak diteruskan lewat Pusat — tidak dapat ditarik ke Pusat",
+  cancelPusatRoute:
+    "Klaim ini diteruskan lewat Pusat — hanya petugas Pusat yang dapat menariknya kembali dari Finance",
 } as const;
 
 /** ID akun petugas Pusat efektif sebuah SKP. */
@@ -231,6 +239,64 @@ export function withdrawFromPusatError(input: {
     return m.withdrawNotSender;
   }
   return null;
+}
+
+// ============================================================
+// Tarik ke Pusat (Fase 5)
+//
+// Setelah diteruskan, hanya petugas Pusat (atau admin) yang menarik klaim
+// kembali ke Menunggu Pusat — cabang tidak lagi bisa menarik atau membatalkan.
+// ============================================================
+
+/**
+ * Klaim yang sedang di Finance dan masuk lewat tahap Pusat: Klaim Diajukan
+ * dengan status asal (`pre_pusat_status`) masih tercatat. Klaim Diajukan lama
+ * (nominal ketikan cabang) dan klaim jalur langsung tidak punya status asal.
+ */
+export function isPusatRouteClaim(campaign: {
+  status: string;
+  pre_pusat_status?: string | null;
+}): boolean {
+  return campaign.status === "claim_submitted" && !!campaign.pre_pusat_status;
+}
+
+/** Status setelah Finance menyetujui klaim — penarikan tidak lagi mungkin. */
+const AFTER_FINANCE_APPROVAL_STATUSES: readonly string[] = [
+  "claim_verified",
+  "ready_to_pay",
+  "paid",
+  "completed",
+];
+
+/**
+ * Pesan penolakan Tarik ke Pusat, atau null jika boleh. Hanya petugas Pusat
+ * efektif atau admin, hanya dari Klaim Diajukan yang diteruskan lewat Pusat,
+ * dan tidak lagi setelah Finance menyetujui klaim (Terverifikasi).
+ */
+export function pullBackToPusatError(input: {
+  actor: { id: string; role: string };
+  campaign: { status: string; pre_pusat_status?: string | null };
+  officerIds: string[];
+}): string | null {
+  const m = CLAIM_FLOW_MESSAGES;
+  const { actor, campaign } = input;
+  if (!isAdminRole(actor.role) && !input.officerIds.includes(actor.id)) return m.pullNotOfficer;
+  if (AFTER_FINANCE_APPROVAL_STATUSES.includes(campaign.status)) return m.pullAlreadyVerified;
+  if (campaign.status !== "claim_submitted") return m.pullStatusClosed;
+  if (!campaign.pre_pusat_status) return m.pullNotPusatRoute;
+  return null;
+}
+
+/**
+ * Pesan penolakan "Batalkan Klaim" jalur lama, atau null jika boleh. Klaim
+ * jalur Pusat yang sudah diteruskan tidak dibatalkan lewat tombol itu (juga
+ * tidak oleh admin) — jalurnya Tarik ke Pusat.
+ */
+export function cancelClaimPusatRouteError(campaign: {
+  status: string;
+  pre_pusat_status?: string | null;
+}): string | null {
+  return isPusatRouteClaim(campaign) ? CLAIM_FLOW_MESSAGES.cancelPusatRoute : null;
 }
 
 /**
