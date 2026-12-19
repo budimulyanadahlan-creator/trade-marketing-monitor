@@ -1008,3 +1008,254 @@ describe("pusatRouteOutcomeRecipientIds — disetujui / dibayar (Fase 9)", () =>
     ]);
   });
 });
+
+// ============================================================
+// Fase 10: peralihan dan rilis
+// ============================================================
+
+describe("admin di setiap tahap (Fase 10)", () => {
+  const invoice = { number: "INV-1", amount: 1_000_000, date: "2026-12-10" };
+  const today = "2026-12-19";
+
+  for (const role of ["admin", "superadmin"]) {
+    const actor = { id: "adm", role };
+
+    it(`${role} menjalankan seluruh alur jalur Pusat tanpa menjadi petugas Pusat`, () => {
+      const officerIds = ["meriana"];
+      expect(
+        sendToPusatError({
+          actor,
+          campaign: { status: "approved", is_national: false },
+          officerIds,
+          accessError: "SKP ini di luar region akun Anda",
+        })
+      ).toBeNull();
+      expect(
+        withdrawFromPusatError({
+          actor,
+          campaign: { status: "pusat_review", claim_submitted_by: "handoko" },
+          accessError: "SKP ini di luar region akun Anda",
+        })
+      ).toBeNull();
+      expect(
+        returnToCabangError({
+          actor,
+          campaign: { status: "pusat_review" },
+          officerIds,
+          note: "Faktur belum lengkap",
+        })
+      ).toBeNull();
+      expect(
+        forwardToFinanceError({
+          actor,
+          campaign: { status: "pusat_review" },
+          officerIds,
+          invoice,
+          today,
+          pusatDocument: { required: true, fileCount: 1 },
+        })
+      ).toBeNull();
+      expect(
+        pullBackToPusatError({
+          actor,
+          campaign: { status: "claim_submitted", pre_pusat_status: "approved" },
+          officerIds,
+        })
+      ).toBeNull();
+      expect(
+        updateClaimInvoiceError({
+          actor,
+          campaign: {
+            status: "claim_submitted",
+            pre_pusat_status: "approved",
+            claim_submitted_by: "handoko",
+          },
+          officerIds,
+          hasInvoice: true,
+          amountItemStatus: "revision_requested",
+          savedInvoice: invoice,
+          invoice: { ...invoice, amount: 900_000 },
+          today,
+        })
+      ).toBeNull();
+    });
+
+    it(`${role} membuka klaim macet yang petugas Pusatnya sudah dicabut`, () => {
+      const officerIds: string[] = [];
+      expect(
+        forwardToFinanceError({
+          actor,
+          campaign: { status: "pusat_review" },
+          officerIds,
+          invoice,
+          today,
+          pusatDocument: { required: false, fileCount: 0 },
+        })
+      ).toBeNull();
+      expect(
+        returnToCabangError({
+          actor,
+          campaign: { status: "pusat_review" },
+          officerIds,
+          note: "Dibuka admin",
+        })
+      ).toBeNull();
+      expect(
+        withdrawFromPusatError({
+          actor,
+          campaign: { status: "pusat_review", claim_submitted_by: "handoko" },
+          accessError: null,
+        })
+      ).toBeNull();
+      expect(
+        pullBackToPusatError({
+          actor,
+          campaign: { status: "claim_submitted", pre_pusat_status: "ongoing" },
+          officerIds,
+        })
+      ).toBeNull();
+    });
+
+    it(`${role} mengajukan dan memperbaiki invoice di jalur tanpa Pusat`, () => {
+      expect(
+        submitClaimDirectError({
+          actor,
+          campaign: { status: "ongoing", is_national: false },
+          officerIds: [],
+          accessError: "SKP ini di luar region akun Anda",
+          invoice,
+          today,
+        })
+      ).toBeNull();
+      expect(
+        updateClaimInvoiceError({
+          actor,
+          campaign: { status: "claim_submitted", pre_pusat_status: null, claim_submitted_by: "salma" },
+          officerIds: [],
+          accessError: "SKP ini di luar region akun Anda",
+          hasInvoice: true,
+          amountItemStatus: "revision_requested",
+          savedInvoice: invoice,
+          invoice: { ...invoice, number: "INV-2" },
+          today,
+        })
+      ).toBeNull();
+    });
+
+    it(`${role} tetap terikat aturan tahap: status, catatan, dan isian invoice`, () => {
+      const m = CLAIM_FLOW_MESSAGES;
+      expect(
+        returnToCabangError({ actor, campaign: { status: "pusat_review" }, officerIds: [], note: " " })
+      ).toBe(m.returnNoteRequired);
+      expect(
+        forwardToFinanceError({
+          actor,
+          campaign: { status: "pusat_review" },
+          officerIds: [],
+          invoice: { ...invoice, amount: 0 },
+          today,
+          pusatDocument: { required: false, fileCount: 0 },
+        })
+      ).toBe(m.invoiceAmountInvalid);
+      expect(
+        sendToPusatError({
+          actor,
+          campaign: { status: "approved", is_national: false },
+          officerIds: [],
+          accessError: null,
+        })
+      ).toBe(m.noPusatStage);
+      expect(
+        withdrawFromPusatError({
+          actor,
+          campaign: { status: "claim_submitted", claim_submitted_by: "handoko" },
+          accessError: null,
+        })
+      ).toBe(m.withdrawStatusClosed);
+    });
+  }
+});
+
+describe("Klaim Diajukan lama setelah rilis (Fase 10)", () => {
+  // Diajukan sebelum alur Pusat berlaku: nominal ketikan cabang, tanpa invoice,
+  // tanpa status asal — di perusahaan yang kini punya petugas Pusat.
+  const legacy = { status: "claim_submitted", pre_pusat_status: null, claim_submitted_by: "handoko" };
+  const officerIds = ["meriana"];
+  const m = CLAIM_FLOW_MESSAGES;
+
+  it("bukan klaim jalur Pusat: tidak tertarik ke Pusat, juga oleh admin", () => {
+    expect(isPusatRouteClaim(legacy)).toBe(false);
+    for (const actor of [
+      { id: "meriana", role: "distributor" },
+      { id: "adm", role: "admin" },
+    ]) {
+      expect(pullBackToPusatError({ actor, campaign: legacy, officerIds })).toBe(m.pullNotPusatRoute);
+    }
+  });
+
+  it("Batalkan Klaim jalur lama tetap berlaku", () => {
+    expect(cancelClaimPusatRouteError(legacy)).toBeNull();
+  });
+
+  it("tidak bisa dikirim ke Pusat atau diajukan ulang selama masih di Finance", () => {
+    expect(
+      sendToPusatError({
+        actor: { id: "handoko", role: "distributor" },
+        campaign: { status: legacy.status, is_national: false },
+        officerIds,
+        accessError: null,
+      })
+    ).toBe(m.sendStatusClosed);
+  });
+
+  it("tidak punya Ubah Invoice — nominalnya tetap diubah lewat aturan lama", () => {
+    // Pemiliknya pemegang klaim (bukan petugas Pusat): tidak ada invoice untuk diubah.
+    expect(claimInvoiceOwner(legacy, officerIds)).toBe("holder");
+    for (const actor of [
+      { id: "handoko", role: "distributor" },
+      { id: "adm", role: "admin" },
+    ]) {
+      expect(
+        updateClaimInvoiceError({
+          actor,
+          campaign: legacy,
+          officerIds,
+          hasInvoice: false,
+          amountItemStatus: "revision_requested",
+          savedInvoice: null,
+          invoice: { number: "INV-1", amount: 1_000_000, date: "2026-12-10" },
+          today: "2026-12-19",
+        })
+      ).toBe(m.invoiceEditNoInvoice);
+    }
+  });
+
+  it("daftar kerja Pusat: hanya muncul bila dokumen terkuncinya perlu dikerjakan", () => {
+    const campaign = { status: legacy.status, is_national: false };
+    expect(pusatWorklistPriority(campaign, true, undefined)).toBeNull();
+    expect(pusatWorklistPriority(campaign, true, 1)).toBe(1);
+    expect(pusatWorklistPriority(campaign, true, 2)).toBe(3);
+  });
+
+  it("setelah dibatalkan, pengajuan berikutnya memakai alur baru", () => {
+    const actor = { id: "handoko", role: "distributor" };
+    expect(
+      submitClaimDirectError({
+        actor,
+        campaign: { status: "ongoing", is_national: false },
+        officerIds,
+        accessError: null,
+        invoice: { number: "INV-1", amount: 1_000_000, date: "2026-12-10" },
+        today: "2026-12-19",
+      })
+    ).toBe(m.submitHasPusatStage);
+    expect(
+      sendToPusatError({
+        actor,
+        campaign: { status: "ongoing", is_national: false },
+        officerIds,
+        accessError: null,
+      })
+    ).toBeNull();
+  });
+});
