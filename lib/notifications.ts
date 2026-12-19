@@ -20,7 +20,9 @@ export type NotificationType =
   | "claim_withdrawn_from_pusat"
   | "claim_pulled_back_to_pusat"
   | "claim_invoice_updated"
-  | "claim_submitted";
+  | "claim_submitted"
+  | "claim_verified"
+  | "claim_paid";
 
 export type NotificationContent = {
   type: NotificationType | string;
@@ -181,6 +183,53 @@ export function buildClaimSubmittedNotification(opts: {
     type: "claim_submitted",
     title: "Klaim siap diverifikasi",
     body: `${skp}${opts.campaignName}.${submitter} Invoice ${opts.invoiceNumber} senilai ${amount}.`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk cabang pemegang klaim dan petugas Pusat saat
+ * Finance menyetujui klaim — Terverifikasi (Alur Klaim via Pusat, Fase 9).
+ */
+export function buildClaimApprovedNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  return {
+    type: "claim_verified",
+    title: "Klaim disetujui Finance",
+    body: `${skp}${opts.campaignName}. Semua dokumen dan nominal klaim sudah diverifikasi — silakan kirim hardcopy dokumen klaim ke Finance.`,
+  };
+}
+
+/**
+ * Murni: isi notifikasi untuk cabang pemegang klaim dan petugas Pusat saat
+ * Finance menandai klaim Dibayar (Alur Klaim via Pusat, Fase 9).
+ */
+export function buildClaimPaidNotification(opts: {
+  skpNumber: string | null;
+  campaignName: string;
+  claimAmount: number | null;
+  /** Saat bayar (ISO). */
+  paidAt: string;
+  paidNote: string | null;
+}): NotificationContent {
+  const skp = opts.skpNumber ? `${opts.skpNumber} — ` : "";
+  const amount =
+    opts.claimAmount != null
+      ? ` senilai Rp ${new Intl.NumberFormat("id-ID").format(opts.claimAmount)}`
+      : "";
+  const date = new Date(opts.paidAt).toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "Asia/Jakarta",
+  });
+  const note = opts.paidNote ? ` Catatan Finance: ${opts.paidNote}` : "";
+  return {
+    type: "claim_paid",
+    title: "Klaim dibayar",
+    body: `${skp}${opts.campaignName}. Dibayar${amount} pada ${date}.${note}`,
   };
 }
 

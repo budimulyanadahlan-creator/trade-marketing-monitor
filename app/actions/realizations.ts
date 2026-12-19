@@ -4,7 +4,13 @@ import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { sendMarkedAsPaidEmail, sendClaimApprovedEmail } from "@/lib/email";
-import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
+import { fetchClaimOutcomeRecipients } from "@/lib/claim-flow-route-data";
+import {
+  buildClaimApprovedNotification,
+  buildClaimPaidNotification,
+  insertNotifications,
+  type NotificationContent,
+} from "@/lib/notifications";
 import {
   resetAllClaimItemVerifications,
   resetClaimItemToPending,
@@ -423,7 +429,7 @@ export async function approveClaimAction(
 
     const { data: campaign } = await supabase
       .from("campaigns")
-      .select("id, status, name, distributor_id")
+      .select("id, status, name, skp_number, distributor_id")
       .eq("id", campaignId)
       .single();
 
@@ -476,8 +482,10 @@ export async function approveClaimAction(
     // action.
     try {
       await notifyClaimApproved({
+        actorId: userId,
         campaignId,
         campaignName: campaign.name,
+        skpNumber: campaign.skp_number ?? null,
         distributorId: campaign.distributor_id,
       });
     } catch (notifyErr) {
@@ -490,20 +498,56 @@ export async function approveClaimAction(
   }
 }
 
+/**
+ * Alur Klaim via Pusat Fase 9: lonceng (+ pop-up realtime) untuk kabar
+ * disetujui / dibayar. Lepas dari email — gagal menyimpannya tidak
+ * membatalkan email.
+ */
+async function insertClaimOutcomeNotification(
+  admin: ReturnType<typeof createAdminClient>,
+  opts: {
+    content: NotificationContent;
+    recipientIds: string[];
+    campaignId: string;
+    actorId: string;
+  }
+) {
+  try {
+    await insertNotifications(admin, {
+      ...opts.content,
+      recipientIds: opts.recipientIds,
+      campaignId: opts.campaignId,
+      actorId: opts.actorId,
+    });
+  } catch (notifErr) {
+    console.error("[claim outcome] notifications insert error:", notifErr);
+  }
+}
+
 async function notifyClaimApproved(opts: {
+  actorId: string;
   campaignId: string;
   campaignName: string;
+  skpNumber: string | null;
   distributorId: string | null;
 }) {
   if (!opts.distributorId) return;
+  const admin = createAdminClient();
 
-  // Fase 11: pemegang klaim + Pusat perusahaan SKP + Pusat induk.
-  const recipients = await getDistributorNotificationRecipients(
-    createAdminClient(),
-    opts.campaignId,
-    "after_claim"
-  );
+  // Jalur Pusat: cabang pemegang klaim + petugas Pusat. Selain itu aturan
+  // lama: pemegang klaim + Pusat perusahaan SKP + Pusat induk.
+  const recipients = await fetchClaimOutcomeRecipients(admin, opts.campaignId);
   if (recipients.length === 0) return;
+
+  await insertClaimOutcomeNotification(admin, {
+    content: buildClaimApprovedNotification({
+      skpNumber: opts.skpNumber,
+      campaignName: opts.campaignName,
+    }),
+    recipientIds: recipients.map((r) => r.id),
+    campaignId: opts.campaignId,
+    actorId: opts.actorId,
+  });
 
   await sendClaimApprovedEmail({
     to: recipients,
@@ -594,7 +638,7 @@ export async function markAsPaidAction(
   note?: string
 ): Promise<{ error?: string; success?: boolean }> {
   try {
-    const { supabase, profile } = await requireActiveUser();
+    const { supabase, userId, profile } = await requireActiveUser();
 
     if (!["finance", "admin", "superadmin"].includes(profile.role)) {
       return { error: "Hanya Finance atau Admin yang dapat menandai SKP sebagai Paid" };
@@ -607,7 +651,7 @@ export async function markAsPaidAction(
 
     const { data: campaign } = await supabase
       .from("campaigns")
-      .select("id, status, name, claim_amount, distributor_id")
+      .select("id, status, name, skp_number, claim_amount, distributor_id")
       .eq("id", campaignId)
       .single();
 
@@ -648,8 +692,10 @@ export async function markAsPaidAction(
     // sending notifications shouldn't fail the action.
     try {
       await notifyMarkedAsPaid({
+        actorId: userId,
         campaignId,
         campaignName: campaign.name,
+        skpNumber: campaign.skp_number ?? null,
         claimAmount: campaign.claim_amount,
         distributorId: campaign.distributor_id,
         paidAt,
@@ -666,22 +712,35 @@ export async function markAsPaidAction(
 }
 
 async function notifyMarkedAsPaid(opts: {
+  actorId: string;
   campaignId: string;
   campaignName: string;
+  skpNumber: string | null;
   claimAmount: number | null;
   distributorId: string | null;
   paidAt: string;
   paidNote: string | null;
 }) {
   if (!opts.distributorId) return;
+  const admin = createAdminClient();
 
-  // Fase 11: pemegang klaim + Pusat perusahaan SKP + Pusat induk.
-  const recipients = await getDistributorNotificationRecipients(
-    createAdminClient(),
-    opts.campaignId,
-    "after_claim"
-  );
+  // Jalur Pusat: cabang pemegang klaim + petugas Pusat. Selain itu aturan
+  // lama: pemegang klaim + Pusat perusahaan SKP + Pusat induk.
+  const recipients = await fetchClaimOutcomeRecipients(admin, opts.campaignId);
   if (recipients.length === 0) return;
+
+  await insertClaimOutcomeNotification(admin, {
+    content: buildClaimPaidNotification({
+      skpNumber: opts.skpNumber,
+      campaignName: opts.campaignName,
+      claimAmount: opts.claimAmount,
+      paidAt: opts.paidAt,
+      paidNote: opts.paidNote,
+    }),
+    recipientIds: recipients.map((r) => r.id),
+    campaignId: opts.campaignId,
+    actorId: opts.actorId,
+  });
 
   await sendMarkedAsPaidEmail({
     to: recipients,

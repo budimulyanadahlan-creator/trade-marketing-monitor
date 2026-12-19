@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  buildClaimApprovedNotification,
   buildClaimForwardedToFinanceNotification,
+  buildClaimPaidNotification,
   buildClaimInvoiceUpdatedNotification,
   buildClaimPulledBackToPusatNotification,
   buildClaimRevisionNotification,
@@ -185,5 +187,51 @@ describe("buildClaimInvoiceUpdatedNotification", () => {
       invoiceAmount: 900000,
     });
     expect(n.body.startsWith("Promo Natal. Diperbaiki:")).toBe(true);
+  });
+});
+
+describe("buildClaimApprovedNotification (Fase 9)", () => {
+  it("menyebut No. SKP dan meminta hardcopy dikirim", () => {
+    const n = buildClaimApprovedNotification({
+      skpNumber: "0012/WWI/12/2026",
+      campaignName: "Promo Natal",
+    });
+    expect(n.type).toBe("claim_verified");
+    expect(n.title).toBe("Klaim disetujui Finance");
+    expect(n.body).toContain("0012/WWI/12/2026 — Promo Natal.");
+    expect(n.body).toContain("hardcopy");
+  });
+
+  it("tanpa No. SKP tetap menyebut nama SKP", () => {
+    const n = buildClaimApprovedNotification({ skpNumber: null, campaignName: "Promo Natal" });
+    expect(n.body.startsWith("Promo Natal.")).toBe(true);
+  });
+});
+
+describe("buildClaimPaidNotification (Fase 9)", () => {
+  const base = {
+    skpNumber: "0012/WWI/12/2026",
+    campaignName: "Promo Natal",
+    claimAmount: 1500000,
+    paidAt: "2026-12-18T17:30:00.000Z", // 19 Des 2026 dini hari WIB
+    paidNote: "Transfer BCA",
+  };
+
+  it("memuat nominal, tanggal bayar (WIB), dan catatan Finance", () => {
+    const n = buildClaimPaidNotification(base);
+    expect(n.type).toBe("claim_paid");
+    expect(n.title).toBe("Klaim dibayar");
+    expect(n.body).toContain("0012/WWI/12/2026 — Promo Natal.");
+    expect(n.body).toContain("Rp 1.500.000");
+    expect(n.body).toContain("19 Desember 2026");
+    expect(n.body).toContain("Catatan Finance: Transfer BCA");
+  });
+
+  it("tanpa nominal dan catatan: keduanya tidak disebut", () => {
+    const n = buildClaimPaidNotification({ ...base, claimAmount: null, paidNote: null });
+    expect(n.body).not.toContain("Rp");
+    expect(n.body).not.toContain("Catatan");
+    expect(n.body).not.toContain("null");
+    expect(n.body).toContain("19 Desember 2026");
   });
 });

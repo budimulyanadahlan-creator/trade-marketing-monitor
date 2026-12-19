@@ -16,6 +16,7 @@ import {
   pullBackToPusatError,
   pusatOfficerIds,
   pusatReviewBranchLockError,
+  pusatRouteOutcomeRecipientIds,
   pusatRouteRevisionRecipientIds,
   pusatWorklistPriority,
   returnToCabangError,
@@ -985,5 +986,25 @@ describe("claimInvoiceOverBudget", () => {
     expect(claimInvoiceOverBudget({ keptTotal: 9, invoiceAmount: 9, requestedBudget: 0 })).toBe(0);
     expect(claimInvoiceOverBudget({ keptTotal: 9, invoiceAmount: 9, requestedBudget: null })).toBe(0);
     expect(claimInvoiceOverBudget({ keptTotal: 9_000_000, invoiceAmount: 0, requestedBudget: 5 })).toBe(0);
+  });
+});
+
+describe("pusatRouteOutcomeRecipientIds — disetujui / dibayar (Fase 9)", () => {
+  it("cabang pemegang klaim dulu, lalu petugas Pusat", () => {
+    expect(
+      pusatRouteOutcomeRecipientIds({ holderId: "handoko", officerIds: ["meriana"] })
+    ).toEqual(["handoko", "meriana"]);
+  });
+
+  it("tanpa duplikat bila petugas Pusat sendiri pemegang klaimnya", () => {
+    expect(
+      pusatRouteOutcomeRecipientIds({ holderId: "meriana", officerIds: ["meriana", "pusat-2"] })
+    ).toEqual(["meriana", "pusat-2"]);
+  });
+
+  it("klaim tanpa pemegang tercatat: petugas Pusat saja", () => {
+    expect(pusatRouteOutcomeRecipientIds({ holderId: null, officerIds: ["meriana"] })).toEqual([
+      "meriana",
+    ]);
   });
 });

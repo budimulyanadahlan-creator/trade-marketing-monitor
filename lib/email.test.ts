@@ -10,7 +10,7 @@ vi.mock("resend", () => ({
 
 import {
   sendSkpPendingDigestEmail,
-  sendClaimSubmittedEmail,
+  sendMarkedAsPaidEmail,
   sendClaimRevisionRequestedEmail,
   sendClaimApprovedEmail,
   sendClaimHolderTransferredEmail,
@@ -104,20 +104,16 @@ describe("sendSkpPendingDigestEmail", () => {
   });
 });
 
-describe("sendClaimSubmittedEmail", () => {
+describe("sendMarkedAsPaidEmail", () => {
   const originalEnv = process.env;
 
-  const recipients = [
-    { email: "finance1@example.com", name: "Finance One" },
-    { email: "creator1@example.com", name: "Creator One" },
-  ];
-
   const opts = {
-    to: recipients,
+    to: [{ email: "dist1@example.com", name: "Distributor One" }],
     campaignName: "Promo Lebaran",
     campaignId: "camp-1",
     claimAmount: 1_500_000,
-    submittedAt: "2026-08-15T01:00:00.000Z",
+    paidAt: "2026-08-15T01:00:00.000Z",
+    paidNote: "Transfer BCA",
   };
 
   beforeEach(() => {
@@ -126,7 +122,7 @@ describe("sendClaimSubmittedEmail", () => {
     process.env = {
       ...originalEnv,
       RESEND_API_KEY: "re_test_key",
-      SKP_EMAIL_ENABLED: "true",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
     };
   });
 
@@ -134,52 +130,29 @@ describe("sendClaimSubmittedEmail", () => {
     process.env = originalEnv;
   });
 
-  it("does not send when SKP_EMAIL_ENABLED is not set", async () => {
-    delete process.env.SKP_EMAIL_ENABLED;
-    await sendClaimSubmittedEmail(opts);
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
+    await sendMarkedAsPaidEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim walau SKP_EMAIL_ENABLED mati, dengan nominal dan catatan Finance", async () => {
+    delete process.env.SKP_EMAIL_ENABLED;
+    await sendMarkedAsPaidEmail(opts);
+
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    const call = mockSend.mock.calls[0][0];
+    expect(call.to).toBe("dist1@example.com");
+    expect(call.subject).toBe("[Klaim Dibayar] Promo Lebaran");
+    expect(call.html).toContain("1.500.000");
+    expect(call.html).toContain("Transfer BCA");
   });
 
   it("does not send when RESEND_API_KEY is not set", async () => {
     delete process.env.RESEND_API_KEY;
-    await sendClaimSubmittedEmail(opts);
+    await sendMarkedAsPaidEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
-  });
-
-  it("sends one email per recipient with correct subject", async () => {
-    await sendClaimSubmittedEmail(opts);
-
-    expect(mockSend).toHaveBeenCalledTimes(2);
-    expect(mockSend).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: "finance1@example.com",
-        subject: "[Klaim Diajukan] Promo Lebaran",
-      })
-    );
-    expect(mockSend).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: "creator1@example.com",
-        subject: "[Klaim Diajukan] Promo Lebaran",
-      })
-    );
-  });
-
-  it("includes the formatted claim amount in the email body", async () => {
-    await sendClaimSubmittedEmail(opts);
-
-    const call = mockSend.mock.calls[0][0];
-    expect(call.html).toContain("Rp");
-    expect(call.html).toContain("1.500.000");
-  });
-
-  it("continues sending to other recipients when one fails", async () => {
-    mockSend
-      .mockRejectedValueOnce(new Error("bounce"))
-      .mockResolvedValueOnce({ data: { id: "email-2" }, error: null });
-
-    await expect(sendClaimSubmittedEmail(opts)).resolves.not.toThrow();
-
-    expect(mockSend).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -306,7 +279,7 @@ describe("sendClaimApprovedEmail", () => {
     process.env = {
       ...originalEnv,
       RESEND_API_KEY: "re_test_key",
-      SKP_EMAIL_ENABLED: "true",
+      CLAIM_FLOW_EMAIL_ENABLED: "true",
     };
   });
 
@@ -314,10 +287,17 @@ describe("sendClaimApprovedEmail", () => {
     process.env = originalEnv;
   });
 
-  it("does not send when SKP_EMAIL_ENABLED is not set", async () => {
-    delete process.env.SKP_EMAIL_ENABLED;
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
     await sendClaimApprovedEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("mengirim walau SKP_EMAIL_ENABLED mati", async () => {
+    delete process.env.SKP_EMAIL_ENABLED;
+    await sendClaimApprovedEmail(opts);
+    expect(mockSend).toHaveBeenCalledTimes(1);
   });
 
   it("does not send when RESEND_API_KEY is not set", async () => {
@@ -389,7 +369,7 @@ describe("sendClaimHolderTransferredEmail", () => {
   beforeEach(() => {
     mockSend.mockReset();
     mockSend.mockResolvedValue({ data: { id: "email-1" }, error: null });
-    process.env = { ...originalEnv, RESEND_API_KEY: "re_test_key", SKP_EMAIL_ENABLED: "true" };
+    process.env = { ...originalEnv, RESEND_API_KEY: "re_test_key", CLAIM_FLOW_EMAIL_ENABLED: "true" };
   });
 
   afterEach(() => {
@@ -407,8 +387,9 @@ describe("sendClaimHolderTransferredEmail", () => {
     expect(sent.html).toContain("/campaigns/camp-1");
   });
 
-  it("tidak mengirim jika SKP_EMAIL_ENABLED tidak aktif", async () => {
-    delete process.env.SKP_EMAIL_ENABLED;
+  it("tidak mengirim bila CLAIM_FLOW_EMAIL_ENABLED tidak aktif, walau SKP_EMAIL_ENABLED aktif", async () => {
+    delete process.env.CLAIM_FLOW_EMAIL_ENABLED;
+    process.env.SKP_EMAIL_ENABLED = "true";
     await sendClaimHolderTransferredEmail(opts);
     expect(mockSend).not.toHaveBeenCalled();
   });

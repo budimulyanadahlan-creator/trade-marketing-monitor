@@ -6,7 +6,9 @@ import {
   PUSAT_DOCUMENT_TYPE_NAME,
   isPusatDocumentTypeName,
   pusatOfficerIds,
+  pusatRouteOutcomeRecipientIds,
 } from "@/lib/claim-flow-route";
+import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 
 /**
  * Pengambilan data untuk rute alur klaim (Alur Klaim via Pusat). Aturannya
@@ -161,4 +163,50 @@ export async function fetchUserRecipients(admin: Admin, userIds: string[]): Prom
   return (authData?.users ?? [])
     .filter((u) => active.has(u.id) && u.email)
     .map((u) => ({ id: u.id, email: u.email!, name: active.get(u.id) ?? u.email! }));
+}
+
+/**
+ * Penerima kabar "klaim disetujui" dan "klaim dibayar" (Fase 9).
+ *
+ *   - Klaim jalur Pusat yang petugasnya masih ada → cabang pemegang klaim +
+ *     petugas Pusat (pusatRouteOutcomeRecipientIds).
+ *   - Selain itu (jalur langsung, Klaim Diajukan lama, penunjukan petugas sudah
+ *     dicabut) → aturan lama: pemegang klaim + akun Pusat perusahaan SKP dan
+ *     induknya.
+ *
+ * Tanda jalur Pusat (`pre_pusat_status`) tetap terisi sampai Dibayar. Kosong
+ * bila SKP tidak punya distributor.
+ */
+export async function fetchClaimOutcomeRecipients(
+  admin: Admin,
+  campaignId: string
+): Promise<UserRecipient[]> {
+  const { data: campaign, error } = await admin
+    .from("campaigns")
+    .select(
+      "distributor_id, pre_pusat_status, claim_submitted_by, claim_owner_id, distributor:distributors(parent_distributor_id)"
+    )
+    .eq("id", campaignId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!campaign?.distributor_id) return [];
+
+  const distributor = campaign.distributor as { parent_distributor_id?: string | null } | null;
+  const officerIds = campaign.pre_pusat_status
+    ? await fetchPusatOfficerIds(admin, {
+        distributor_id: campaign.distributor_id,
+        distributor_parent_id: distributor?.parent_distributor_id ?? null,
+      })
+    : [];
+
+  if (officerIds.length === 0) {
+    return getDistributorNotificationRecipients(admin, campaignId, "after_claim");
+  }
+  return fetchUserRecipients(
+    admin,
+    pusatRouteOutcomeRecipientIds({
+      holderId: campaign.claim_owner_id ?? campaign.claim_submitted_by ?? null,
+      officerIds,
+    })
+  );
 }

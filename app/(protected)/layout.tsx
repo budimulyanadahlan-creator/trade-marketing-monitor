@@ -102,7 +102,6 @@ export default async function ProtectedLayout({
       notificationCount={notificationCount}
       userId={user.id}
       departmentId={profile.department_id}
-      distributorId={profile.distributor_id}
       pendingStatuses={pendingStatuses}
     >
       {children}

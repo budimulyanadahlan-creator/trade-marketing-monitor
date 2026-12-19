@@ -28,6 +28,7 @@
  * Fase 8: realisasi SKP distributor hanya dari invoice klaim — satu baris per
  * siklus klaim; realisasi lama siklus berjalan menjadi isian awal invoice dan
  * digantikan saat disimpan.
+ * Fase 9: kabar disetujui / dibayar ke cabang pemegang klaim dan petugas Pusat.
  *
  * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
  * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang,
@@ -539,6 +540,20 @@ export function pusatRouteRevisionRecipientIds(input: {
           ? [input.holderId]
           : [];
   return [...new Set([...owners, ...input.officerIds])];
+}
+
+/**
+ * ID penerima kabar "klaim disetujui" dan "klaim dibayar" pada klaim jalur
+ * Pusat (Fase 9), tanpa duplikat: cabang pemegang klaim dulu, lalu petugas
+ * Pusat. Akun Pusat lain yang bukan petugas tidak dikirimi — sama dengan rute
+ * revisi. Klaim jalur langsung dan Klaim Diajukan lama memakai aturan lama
+ * (lib/distributor-notification-recipients.ts).
+ */
+export function pusatRouteOutcomeRecipientIds(input: {
+  holderId: string | null;
+  officerIds: string[];
+}): string[] {
+  return [...new Set([...(input.holderId ? [input.holderId] : []), ...input.officerIds])];
 }
 
 /**

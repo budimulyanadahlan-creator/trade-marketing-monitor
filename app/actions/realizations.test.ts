@@ -5,8 +5,12 @@ vi.mock("@/lib/supabase/server", () => ({
   createAdminClient: vi.fn(),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("@/lib/distributor-notification-recipients", () => ({
-  getDistributorNotificationRecipients: vi.fn(),
+vi.mock("@/lib/claim-flow-route-data", () => ({
+  fetchClaimOutcomeRecipients: vi.fn(),
+}));
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  insertNotifications: vi.fn(),
 }));
 vi.mock("@/lib/email", () => ({
   sendMarkedAsPaidEmail: vi.fn(),
@@ -26,14 +30,16 @@ import { DISTRIBUTOR_GUARD_MESSAGES } from "@/lib/distributor-campaign-guard";
 import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 import { revalidatePath } from "next/cache";
 import { sendMarkedAsPaidEmail, sendClaimApprovedEmail } from "@/lib/email";
-import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
+import { fetchClaimOutcomeRecipients } from "@/lib/claim-flow-route-data";
+import { insertNotifications } from "@/lib/notifications";
 
-// Fase 11: penerima email distributor ditentukan modul penerima (diuji
-// tersendiri); di sini cukup dipastikan aksi memakainya dengan tahap
-// "after_claim".
+// Alur Klaim via Pusat Fase 9: penerima kabar disetujui / dibayar ditentukan
+// fetchClaimOutcomeRecipients (aturannya diuji di lib/claim-flow-route.test.ts
+// dan lib/distributor-notification-recipients.test.ts); di sini cukup
+// dipastikan aksi memakainya untuk lonceng dan email.
 const DIST_RECIPIENT = { id: "dist-user-1", email: "distuser1@example.com", name: "Dist User One" };
 beforeEach(() => {
-  vi.mocked(getDistributorNotificationRecipients).mockResolvedValue([DIST_RECIPIENT]);
+  vi.mocked(fetchClaimOutcomeRecipients).mockResolvedValue([DIST_RECIPIENT]);
 });
 
 
@@ -602,11 +608,35 @@ describe("approveClaimAction", () => {
         to: [DIST_RECIPIENT],
       })
     );
-    expect(getDistributorNotificationRecipients).toHaveBeenCalledWith(
+    expect(fetchClaimOutcomeRecipients).toHaveBeenCalledWith(expect.anything(), "camp-1");
+  });
+
+  it("lonceng: notifikasi disetujui untuk penerima yang sama dengan email", async () => {
+    setupVerificationMocks();
+
+    await approveClaimAction("camp-1");
+
+    expect(insertNotifications).toHaveBeenCalledTimes(1);
+    expect(insertNotifications).toHaveBeenCalledWith(
       expect.anything(),
-      "camp-1",
-      "after_claim"
+      expect.objectContaining({
+        type: "claim_verified",
+        recipientIds: ["dist-user-1"],
+        campaignId: "camp-1",
+        actorId: "fin-1",
+      })
     );
+    expect(vi.mocked(insertNotifications).mock.calls[0][1].body).toContain("Promo A");
+  });
+
+  it("email tetap dikirim walau lonceng gagal disimpan", async () => {
+    setupVerificationMocks();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+
+    const result = await approveClaimAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(sendClaimApprovedEmail).toHaveBeenCalled();
   });
 
   it("skips notification when the campaign has no distributor", async () => {
@@ -617,6 +647,17 @@ describe("approveClaimAction", () => {
     await approveClaimAction("camp-1");
 
     expect(sendClaimApprovedEmail).not.toHaveBeenCalled();
+    expect(insertNotifications).not.toHaveBeenCalled();
+  });
+
+  it("tanpa penerima: tidak ada lonceng maupun email", async () => {
+    setupVerificationMocks();
+    vi.mocked(fetchClaimOutcomeRecipients).mockResolvedValueOnce([]);
+
+    await approveClaimAction("camp-1");
+
+    expect(sendClaimApprovedEmail).not.toHaveBeenCalled();
+    expect(insertNotifications).not.toHaveBeenCalled();
   });
 
   it("still succeeds even if the notification step fails", async () => {
@@ -900,11 +941,37 @@ describe("markAsPaidAction", () => {
         to: [DIST_RECIPIENT],
       })
     );
-    expect(getDistributorNotificationRecipients).toHaveBeenCalledWith(
-      expect.anything(),
-      "camp-1",
-      "after_claim"
+    expect(fetchClaimOutcomeRecipients).toHaveBeenCalledWith(expect.anything(), "camp-1");
+  });
+
+  it("lonceng: notifikasi dibayar memuat nominal dan catatan Finance", async () => {
+    setupMarkAsPaidMocks();
+
+    await markAsPaidAction("camp-1", "2026-08-10", "Dibayar via transfer BCA");
+
+    expect(insertNotifications).toHaveBeenCalledTimes(1);
+    const arg = vi.mocked(insertNotifications).mock.calls[0][1];
+    expect(arg).toEqual(
+      expect.objectContaining({
+        type: "claim_paid",
+        recipientIds: ["dist-user-1"],
+        campaignId: "camp-1",
+      })
     );
+    expect(arg.actorId).toBeTruthy();
+    expect(arg.body).toContain("Rp 1.500.000");
+    expect(arg.body).toContain("10 Agustus 2026");
+    expect(arg.body).toContain("Dibayar via transfer BCA");
+  });
+
+  it("email tetap dikirim walau lonceng gagal disimpan", async () => {
+    setupMarkAsPaidMocks();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+
+    const result = await markAsPaidAction("camp-1");
+
+    expect(result).toEqual({ success: true });
+    expect(sendMarkedAsPaidEmail).toHaveBeenCalled();
   });
 
   it("skips notification when the campaign has no distributor", async () => {
@@ -922,6 +989,7 @@ describe("markAsPaidAction", () => {
 
     expect(result).toEqual({ success: true });
     expect(sendMarkedAsPaidEmail).not.toHaveBeenCalled();
+    expect(insertNotifications).not.toHaveBeenCalled();
   });
 
   it("still succeeds even if the notification step fails", async () => {
