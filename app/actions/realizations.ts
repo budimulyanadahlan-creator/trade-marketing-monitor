@@ -13,7 +13,7 @@ import {
   claimHolderActionError,
   distributorClaimActionError,
 } from "@/lib/distributor-campaign-guard";
-import { cancelClaimPusatRouteError } from "@/lib/claim-flow-route";
+import { cancelClaimPusatRouteError, manualRealizationError } from "@/lib/claim-flow-route";
 import { nationalParentActivityError } from "@/lib/national-skp";
 import type { CampaignStatus, DistributorScope } from "@/types/database";
 
@@ -89,7 +89,7 @@ export async function addRealizationAction(
 
     const { data: campaign, error: fetchError } = await supabase
       .from("campaigns")
-      .select("id, status, actual_spent, requested_budget, is_national")
+      .select("id, status, actual_spent, requested_budget, is_national, distributor_id")
       .eq("id", campaignId)
       .single();
 
@@ -98,6 +98,15 @@ export async function addRealizationAction(
     // SKP induk nasional tidak menerima realisasi — dicatat di klaim turunan.
     const nationalError = nationalParentActivityError(campaign);
     if (nationalError) return { error: nationalError };
+
+    // Alur Klaim via Pusat Fase 8: realisasi SKP distributor berasal dari
+    // invoice klaim (Teruskan ke Finance / Submit Klaim) — mencatatnya di sini
+    // membuat angka dobel. Berlaku untuk semua peran; trigger database
+    // realizations_guard_distributor_skp menolak hal yang sama untuk Finance.
+    const manualError = manualRealizationError({
+      distributor_id: campaign.distributor_id ?? null,
+    });
+    if (manualError) return { error: manualError };
 
     const allowedStatuses: CampaignStatus[] = ["approved", "ongoing", "paid"];
     if (!allowedStatuses.includes(campaign.status as CampaignStatus)) {

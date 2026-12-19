@@ -25,12 +25,16 @@
  * Fase 7: jalur tanpa Pusat — cabang Submit Klaim langsung ke Finance dengan
  * No. / Nilai / Tanggal Invoice (Disetujui / Berjalan / Dibayar → Klaim
  * Diajukan), dan pemegang klaim memperbaiki invoicenya sendiri saat direvisi.
+ * Fase 8: realisasi SKP distributor hanya dari invoice klaim — satu baris per
+ * siklus klaim; realisasi lama siklus berjalan menjadi isian awal invoice dan
+ * digantikan saat disimpan.
  *
  * Murni, tanpa I/O. Padanan database: fungsi claim_pusat_officer_ids,
  * send_claim_to_pusat, forward_claim_to_finance, return_claim_to_cabang,
  * withdraw_claim_from_pusat, pull_claim_back_to_pusat, update_claim_invoice,
- * dan submit_claim_direct, serta trigger campaigns_guard_pusat_review (migrasi
- * 089, 090, 091, 092, 093, 094).
+ * submit_claim_direct, dan claim_cycle_store_invoice, serta trigger
+ * campaigns_guard_pusat_review dan realizations_guard_distributor_skp (migrasi
+ * 089, 090, 091, 092, 093, 094, 095).
  */
 
 import {
@@ -95,6 +99,8 @@ export const CLAIM_FLOW_MESSAGES = {
     "Perusahaan distributor SKP ini punya petugas Pusat — klaim dikirim lewat Kirim ke Pusat",
   submitStatusClosed:
     "Klaim hanya dapat diajukan saat SKP berstatus Disetujui, Berjalan, atau Dibayar",
+  manualRealizationDistributor:
+    "Realisasi SKP distributor berasal dari invoice klaim — tidak dicatat lewat Tambah Realisasi",
 } as const;
 
 /** ID akun petugas Pusat efektif sebuah SKP. */
@@ -239,6 +245,145 @@ export function submitClaimDirectError(input: {
   if (claimFlowRoute(input.officerIds) === "pusat") return m.submitHasPusatStage;
   if (!SUBMIT_DIRECT_STATUSES.includes(campaign.status)) return m.submitStatusClosed;
   return claimInvoiceError(input.invoice, input.today);
+}
+
+// ============================================================
+// Realisasi di SKP distributor (Fase 8)
+//
+// Di SKP yang punya distributor, realisasi berasal dari invoice klaim: Finance
+// tidak menambah realisasi sendiri, dan invoice disimpan sebagai SATU baris
+// realisasi per siklus klaim. Siklus berganti setiap kali SKP ditandai Dibayar
+// (campaigns.claim_cycle_started_at). Realisasi yang sudah dicatat pada siklus
+// berjalan menjadi isian awal invoice dan digantikan saat invoice disimpan.
+// ============================================================
+
+/** Pesan penolakan Tambah Realisasi di SKP distributor, atau null jika boleh. */
+export function manualRealizationError(campaign: {
+  distributor_id?: string | null;
+}): string | null {
+  return campaign.distributor_id ? CLAIM_FLOW_MESSAGES.manualRealizationDistributor : null;
+}
+
+/** Baris realisasi sebuah SKP, seperlunya untuk menyusun isian invoice. */
+export type CycleRealization = {
+  id: string;
+  invoice_number: string | null;
+  amount: number;
+  /** "YYYY-MM-DD" */
+  realization_date: string;
+  /** Waktu baris dibuat (ISO). */
+  created_at: string;
+};
+
+export type ClaimInvoiceDraft = {
+  /** Isian awal formulir invoice; null = formulir kosong. */
+  prefill: { number: string; amount: number; date: string } | null;
+  /**
+   * Asal isian: "saved" = invoice siklus ini yang sudah tersimpan;
+   * "realizations" = realisasi yang dicatat Finance pada siklus berjalan.
+   */
+  source: "saved" | "realizations" | null;
+  /** Catatan realisasi siklus berjalan yang digantikan saat invoice disimpan. */
+  replacedCount: number;
+  replacedTotal: number;
+  /**
+   * Total realisasi yang tetap ada setelah invoice disimpan (siklus yang sudah
+   * dibayar). Total SKP sesudahnya = angka ini + Nilai Invoice.
+   */
+  keptTotal: number;
+};
+
+function timeOf(iso: string | null | undefined): number {
+  if (!iso) return Number.NaN;
+  return Date.parse(iso);
+}
+
+/**
+ * Isian awal invoice dan akibat menyimpannya. Padanan fungsi database
+ * claim_cycle_store_invoice (migrasi 095) — aturannya harus sama:
+ *
+ *   - baris invoice = baris yang ditunjuk `pointerId` bila masih ada;
+ *   - baris siklus berjalan = dibuat setelah `cycleStartedAt` (kosong = semua);
+ *   - `newCycle` (kiriman pertama setelah Dibayar) = selalu baris baru, tidak
+ *     ada yang digantikan, formulir kosong;
+ *   - tanpa baris invoice, realisasi siklus berjalan menjadi isian awal: Nilai
+ *     = jumlahnya, No. dan Tanggal = baris terbaru.
+ */
+export function claimInvoiceDraft(input: {
+  realizations: CycleRealization[];
+  /** campaigns.claim_invoice_realization_id; null bila siklus baru. */
+  pointerId: string | null;
+  /** campaigns.claim_cycle_started_at */
+  cycleStartedAt: string | null;
+  newCycle: boolean;
+}): ClaimInvoiceDraft {
+  const { realizations } = input;
+  const total = realizations.reduce((sum, r) => sum + r.amount, 0);
+  const saved = input.pointerId
+    ? (realizations.find((r) => r.id === input.pointerId) ?? null)
+    : null;
+
+  const floor = timeOf(input.cycleStartedAt);
+  const replaced = input.newCycle
+    ? []
+    : realizations.filter(
+        (r) => r.id !== saved?.id && (Number.isNaN(floor) || timeOf(r.created_at) > floor)
+      );
+  const replacedTotal = replaced.reduce((sum, r) => sum + r.amount, 0);
+  const keptTotal = total - replacedTotal - (saved?.amount ?? 0);
+
+  if (saved) {
+    return {
+      prefill: {
+        number: saved.invoice_number ?? "",
+        amount: saved.amount,
+        date: saved.realization_date,
+      },
+      source: "saved",
+      replacedCount: replaced.length,
+      replacedTotal,
+      keptTotal,
+    };
+  }
+
+  if (replaced.length === 0) {
+    return { prefill: null, source: null, replacedCount: 0, replacedTotal: 0, keptTotal };
+  }
+
+  const latest = replaced.reduce((a, b) => {
+    const ta = timeOf(a.created_at);
+    const tb = timeOf(b.created_at);
+    if (tb !== ta) return tb > ta ? b : a;
+    if (b.realization_date !== a.realization_date) {
+      return b.realization_date > a.realization_date ? b : a;
+    }
+    return b.id > a.id ? b : a;
+  });
+  return {
+    prefill: {
+      number: latest.invoice_number ?? "",
+      amount: replacedTotal,
+      date: latest.realization_date,
+    },
+    source: "realizations",
+    replacedCount: replaced.length,
+    replacedTotal,
+    keptTotal,
+  };
+}
+
+/**
+ * Kelebihan total invoice atas budget SKP setelah invoice ini disimpan; 0 bila
+ * tidak melebihi. Hanya peringatan — tidak pernah memblokir.
+ */
+export function claimInvoiceOverBudget(input: {
+  keptTotal: number;
+  invoiceAmount: number;
+  requestedBudget: number | null | undefined;
+}): number {
+  const budget = input.requestedBudget ?? 0;
+  if (budget <= 0 || !(input.invoiceAmount > 0)) return 0;
+  return Math.max(0, input.keptTotal + input.invoiceAmount - budget);
 }
 
 // ============================================================

@@ -70,6 +70,7 @@ import {
   SEND_TO_PUSAT_STATUSES,
   SUBMIT_DIRECT_STATUSES,
   claimInvoiceError,
+  claimInvoiceOverBudget,
   claimInvoiceOwner,
   isPusatDocumentTypeName,
   isPusatRouteClaim,
@@ -115,6 +116,7 @@ import type {
 import type {
   AABudgetInfo,
   ClaimDocument,
+  ClaimInvoiceDraftInfo,
   ClaimInvoiceInfo,
   ClaimItemVerificationInfo,
   MyChildClaimInfo,
@@ -208,6 +210,11 @@ interface Props {
    * meneruskan klaim. null = klaim tanpa invoice (nominal ketikan cabang).
    */
   claimInvoice: ClaimInvoiceInfo | null;
+  /**
+   * Isian awal formulir invoice (Fase 8) — hanya terisi untuk akun yang akan
+   * mengisi invoice SKP ini pada status sekarang.
+   */
+  claimInvoiceDraft: ClaimInvoiceDraftInfo | null;
   /** Klaim turunan (SKP Nasional Fase 2): SKP induknya; null untuk SKP lain. */
   nationalParent: NationalParentInfo | null;
   /** Lampiran surat SKP induk, ditampilkan di klaim turunan. */
@@ -1506,24 +1513,85 @@ export function ClaimChecklistSection({
 // Server memeriksa ulang (submitClaimDirectError + fungsi submit_claim_direct).
 // ============================================================
 
+
+// ============================================================
+// Keterangan isian awal invoice + peringatan melebihi budget (Fase 8)
+//
+// Dipakai dialog Ajukan Klaim (jalur tanpa Pusat) dan Teruskan ke Finance.
+// Realisasi yang sudah dicatat Finance pada siklus berjalan menjadi isian awal
+// dan digantikan saat invoice disimpan. Melebihi budget hanya peringatan.
+// ============================================================
+
+function ClaimInvoiceDraftNotice({
+  draft,
+  requestedBudget,
+  invoiceAmount,
+}: {
+  draft: ClaimInvoiceDraftInfo | null;
+  requestedBudget: number;
+  invoiceAmount: number;
+}) {
+  const keptTotal = draft?.keptTotal ?? 0;
+  const overBudget = claimInvoiceOverBudget({ keptTotal, invoiceAmount, requestedBudget });
+  const replaced = draft?.replacedCount ?? 0;
+
+  if (replaced === 0 && overBudget === 0) return null;
+
+  return (
+    <>
+      {draft && replaced > 0 && (
+        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2.5">
+          <p className="text-xs text-sky-200">
+            {draft.source === "realizations"
+              ? `Isian di atas diambil dari ${replaced} catatan realisasi yang sudah dicatat Finance (total ${formatIDR(draft.replacedTotal)}). Periksa dan sesuaikan dengan invoice Anda.`
+              : `SKP ini juga punya ${replaced} catatan realisasi lain pada klaim ini (total ${formatIDR(draft.replacedTotal)}).`}
+          </p>
+          <p className="mt-1 text-xs text-sky-300/80">
+            Saat disimpan, catatan itu digantikan invoice ini supaya realisasi tidak terhitung dua
+            kali.
+          </p>
+        </div>
+      )}
+      {overBudget > 0 && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+          <p className="flex items-start gap-2 text-xs font-medium text-amber-200">
+            <TriangleAlert className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
+            Total invoice SKP ini menjadi {formatIDR(keptTotal + invoiceAmount)} — melebihi budget
+            SKP ({formatIDR(requestedBudget)}) sebesar {formatIDR(overBudget)}.
+          </p>
+          <p className="mt-1.5 text-xs text-amber-300/80">
+            Anda tetap bisa melanjutkan; Finance akan menilai kelebihannya.
+          </p>
+        </div>
+      )}
+    </>
+  );
+}
+
 function SubmitKlaimDialog({
   campaignId,
-  savedInvoice,
+  draft,
+  requestedBudget,
   missingDocs,
   open,
   onOpenChange,
 }: {
   campaignId: string;
-  /** Invoice siklus berjalan (pengajuan ulang setelah dibatalkan) — isian awal. */
-  savedInvoice: ClaimInvoiceInfo | null;
+  /**
+   * Isian awal (Fase 8): invoice siklus berjalan yang sudah tersimpan
+   * (pengajuan ulang setelah dibatalkan) atau realisasi yang dicatat Finance.
+   */
+  draft: ClaimInvoiceDraftInfo | null;
+  requestedBudget: number;
   /** Dokumen wajib yang belum ada filenya. */
   missingDocs: string[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [invoiceNumber, setInvoiceNumber] = useState(savedInvoice?.number ?? "");
-  const [amount, setAmount] = useState(savedInvoice ? String(savedInvoice.amount) : "");
-  const [invoiceDate, setInvoiceDate] = useState(savedInvoice?.date ?? "");
+  const prefill = draft?.prefill ?? null;
+  const [invoiceNumber, setInvoiceNumber] = useState(prefill?.number ?? "");
+  const [amount, setAmount] = useState(prefill ? String(prefill.amount) : "");
+  const [invoiceDate, setInvoiceDate] = useState(prefill?.date ?? "");
   const [isPending, startTransition] = useTransition();
   const today = todayInJakarta();
   const parsedAmount = Number(amount || "0");
@@ -1601,6 +1669,12 @@ function SubmitKlaimDialog({
               required
             />
           </div>
+
+          <ClaimInvoiceDraftNotice
+            draft={draft}
+            requestedBudget={requestedBudget}
+            invoiceAmount={parsedAmount}
+          />
 
           {missingDocs.length > 0 && (
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
@@ -2242,15 +2316,20 @@ function PullBackToPusatDialog({
 
 function ForwardToFinanceDialog({
   campaignId,
-  savedInvoice,
+  draft,
+  requestedBudget,
   missingBranchDocs,
   pusatDocumentMissing,
   open,
   onOpenChange,
 }: {
   campaignId: string;
-  /** Invoice siklus berjalan yang sudah tersimpan, bila ada. */
-  savedInvoice: ClaimInvoiceInfo | null;
+  /**
+   * Isian awal (Fase 8): invoice siklus berjalan yang sudah tersimpan, atau
+   * realisasi yang dicatat Finance pada siklus ini.
+   */
+  draft: ClaimInvoiceDraftInfo | null;
+  requestedBudget: number;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan). */
   missingBranchDocs: string[];
   /** Surat Pengantar Klaim diwajibkan kategori tetapi belum diunggah (pemblokir). */
@@ -2258,9 +2337,13 @@ function ForwardToFinanceDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [invoiceNumber, setInvoiceNumber] = useState(savedInvoice?.number ?? "");
-  const [amount, setAmount] = useState(savedInvoice ? String(savedInvoice.amount) : "");
-  const [invoiceDate, setInvoiceDate] = useState(savedInvoice?.date ?? "");
+  const prefill = draft?.prefill ?? null;
+  // Invoice yang sudah pernah diteruskan pada siklus ini (bukan isian dari
+  // realisasi Finance): keputusan verifikasinya tetap bila tidak diubah.
+  const savedInvoice = draft?.source === "saved" ? prefill : null;
+  const [invoiceNumber, setInvoiceNumber] = useState(prefill?.number ?? "");
+  const [amount, setAmount] = useState(prefill ? String(prefill.amount) : "");
+  const [invoiceDate, setInvoiceDate] = useState(prefill?.date ?? "");
   const invoiceChanged =
     !!savedInvoice &&
     (invoiceNumber.trim() !== savedInvoice.number ||
@@ -2349,6 +2432,12 @@ function ForwardToFinanceDialog({
             />
           </div>
 
+          <ClaimInvoiceDraftNotice
+            draft={draft}
+            requestedBudget={requestedBudget}
+            invoiceAmount={parsedAmount}
+          />
+
           {pusatDocumentMissing && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5">
               <p className="flex items-start gap-2 text-xs font-medium text-rose-200">
@@ -2402,8 +2491,9 @@ export function RealizationsSection({
   campaign,
   realizations,
   canAddRealization,
+  realizationFromInvoice = false,
   canSubmitKlaim,
-  submitKlaimSavedInvoice = null,
+  submitKlaimDraft = null,
   canSendToPusat = false,
   sendToPusatMissingDocs = [],
   canCancelKlaim,
@@ -2418,12 +2508,17 @@ export function RealizationsSection({
   realizations: RealizationWithCreator[];
   canAddRealization: boolean;
   /**
+   * Fase 8: SKP distributor dilihat Finance / admin — realisasinya berasal
+   * dari invoice klaim, tombol Tambah tidak ada.
+   */
+  realizationFromInvoice?: boolean;
+  /**
    * Jalur tanpa Pusat (Fase 7): Submit Klaim ber-invoice langsung ke Finance
    * dari Disetujui, Berjalan, atau Dibayar.
    */
   canSubmitKlaim: boolean;
-  /** Invoice siklus berjalan — isian awal dialog Submit Klaim. */
-  submitKlaimSavedInvoice?: ClaimInvoiceInfo | null;
+  /** Isian awal dialog Submit Klaim (Fase 8). */
+  submitKlaimDraft?: ClaimInvoiceDraftInfo | null;
   /** Jalur Pusat: tombol Kirim ke Pusat menggantikan Submit Klaim. */
   canSendToPusat?: boolean;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan di dialog). */
@@ -2603,6 +2698,28 @@ export function RealizationsSection({
         </div>
       </div>
 
+      {realizationFromInvoice && (
+        <p className="mb-3 text-xs text-slate-500">
+          Realisasi SKP distributor berasal dari invoice klaim — dicatat saat klaim diteruskan
+          Pusat atau diajukan cabang, bukan lewat Tambah Realisasi.
+        </p>
+      )}
+
+      {/* Fase 8: total semua invoice melebihi budget SKP — peringatan saja. */}
+      {realizationFromInvoice &&
+        campaign.requested_budget > 0 &&
+        totalRealized > campaign.requested_budget && (
+          <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+            <TriangleAlert className="h-4 w-4 text-amber-400 mt-0.5 flex-shrink-0" />
+            <p className="text-xs text-amber-200">
+              Total invoice SKP ini ({formatIDR(totalRealized)}) melebihi budget SKP (
+              {formatIDR(campaign.requested_budget)}) sebesar{" "}
+              {formatIDR(totalRealized - campaign.requested_budget)}. Klaim tetap dapat diproses —
+              nilai kelebihannya sebelum menyetujui.
+            </p>
+          </div>
+        )}
+
       {/* Progress bar */}
       {campaign.requested_budget > 0 && (
         <div className="mb-4 p-3 rounded-lg border border-white/6 bg-white/2">
@@ -2692,8 +2809,11 @@ export function RealizationsSection({
       />
 
       <SubmitKlaimDialog
+        // Isian awal berubah (mis. setelah Batalkan Pengajuan) → formulir dibuat ulang.
+        key={`${campaign.status}:${submitKlaimDraft?.prefill?.number ?? ""}:${submitKlaimDraft?.prefill?.amount ?? ""}:${submitKlaimDraft?.prefill?.date ?? ""}`}
         campaignId={campaign.id}
-        savedInvoice={submitKlaimSavedInvoice}
+        draft={submitKlaimDraft}
+        requestedBudget={campaign.requested_budget}
         missingDocs={sendToPusatMissingDocs}
         open={submitKlaimOpen}
         onOpenChange={setSubmitKlaimOpen}
@@ -3338,6 +3458,7 @@ export function CampaignDetailClient({
   distributorAccess,
   pusatStage,
   claimInvoice,
+  claimInvoiceDraft,
   nationalParent,
   nationalParentFiles,
   claimOwnerName,
@@ -3421,8 +3542,16 @@ export function CampaignDetailClient({
     canSeeOverClaimWarning && !!nationalBudget && nationalBudget.overClaimed;
   const [nationalDialog, setNationalDialog] = useState<"make" | "unmake" | null>(null);
 
+  // Fase 8: di SKP distributor realisasi berasal dari invoice klaim — Tambah
+  // Realisasi hanya untuk SKP tanpa distributor. Server memeriksa ulang
+  // (manualRealizationError + trigger realizations_guard_distributor_skp).
+  const realizationFromInvoice =
+    !isNational &&
+    !!campaign.distributor_id &&
+    ["admin", "superadmin", "finance"].includes(userRole);
   const canAddRealization =
     !isNational &&
+    !campaign.distributor_id &&
     ["admin", "superadmin", "finance"].includes(userRole) &&
     (campaign.status === "approved" || campaign.status === "ongoing" || campaign.status === "paid");
 
@@ -3556,8 +3685,6 @@ export function CampaignDetailClient({
     !isNational &&
     !pusatStage.applies &&
     SUBMIT_DIRECT_STATUSES.includes(campaign.status);
-  // Dari Dibayar pengajuan berikutnya siklus baru: invoice lama bukan isian awal.
-  const submitKlaimSavedInvoice = campaign.status === "paid" ? null : (claimInvoice ?? null);
 
   // Fase 7: invoice klaim yang sedang di Finance diperbaiki pemiliknya — petugas
   // Pusat pada klaim jalur Pusat, pemegang klaim pada klaim tanpa tahap Pusat
@@ -4136,7 +4263,8 @@ export function CampaignDetailClient({
       {canForwardToFinance && (
         <ForwardToFinanceDialog
           campaignId={campaign.id}
-          savedInvoice={claimInvoice ?? null}
+          draft={claimInvoiceDraft}
+          requestedBudget={campaign.requested_budget}
           missingBranchDocs={forwardMissingBranchDocs}
           pusatDocumentMissing={pusatDocumentMissing}
           open={forwardOpen}
@@ -4427,8 +4555,9 @@ export function CampaignDetailClient({
           campaign={campaign}
           realizations={realizations}
           canAddRealization={canAddRealization}
+          realizationFromInvoice={realizationFromInvoice}
           canSubmitKlaim={canSubmitKlaim}
-          submitKlaimSavedInvoice={submitKlaimSavedInvoice}
+          submitKlaimDraft={canSubmitKlaim ? claimInvoiceDraft : null}
           canSendToPusat={canSendToPusat}
           sendToPusatMissingDocs={sendToPusatMissingDocs}
           canCancelKlaim={canCancelKlaim}

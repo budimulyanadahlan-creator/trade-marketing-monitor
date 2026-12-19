@@ -1139,7 +1139,13 @@ function setupAddRealizationMocks({
     status: "paid",
     actual_spent: 1_000_000,
     requested_budget: 5_000_000,
-  } as { id: string; status: string; actual_spent: number; requested_budget: number } | null,
+  } as {
+    id: string;
+    status: string;
+    actual_spent: number;
+    requested_budget: number;
+    distributor_id?: string | null;
+  } | null,
   insertError = null as { message: string } | null,
   updateError = null as { message: string } | null,
 } = {}) {
@@ -1180,6 +1186,55 @@ function setupAddRealizationMocks({
 describe("addRealizationAction — claim cycle reset", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  it("menolak Tambah Realisasi di SKP distributor — Finance maupun admin, tanpa menulis apa pun (Fase 8)", async () => {
+    for (const role of ["finance", "admin", "superadmin"]) {
+      const { realizationsChain, campaignsChain } = setupAddRealizationMocks({
+        role,
+        campaign: {
+          id: "camp-1",
+          status: "ongoing",
+          actual_spent: 0,
+          requested_budget: 5_000_000,
+          distributor_id: "dist-co-1",
+        },
+      });
+
+      const result = await addRealizationAction({
+        campaignId: "11111111-1111-4111-8111-111111111111",
+        invoiceNumber: "INV-1",
+        amount: 100_000,
+        realizationDate: "2026-01-01",
+      });
+
+      expect(result.error).toBe(CLAIM_FLOW_MESSAGES.manualRealizationDistributor);
+      expect(realizationsChain.insert).not.toHaveBeenCalled();
+      expect(campaignsChain.update).not.toHaveBeenCalled();
+    }
+  });
+
+  it("Finance tetap bisa mencatat realisasi di SKP tanpa distributor (Fase 8)", async () => {
+    const { realizationsChain } = setupAddRealizationMocks({
+      role: "finance",
+      campaign: {
+        id: "camp-1",
+        status: "ongoing",
+        actual_spent: 0,
+        requested_budget: 5_000_000,
+        distributor_id: null,
+      },
+    });
+
+    const result = await addRealizationAction({
+      campaignId: "11111111-1111-4111-8111-111111111111",
+      invoiceNumber: "INV-1",
+      amount: 100_000,
+      realizationDate: "2026-01-01",
+    });
+
+    expect(result).toMatchObject({ success: true, newActualSpent: 100_000 });
+    expect(realizationsChain.insert).toHaveBeenCalledTimes(1);
   });
 
   it("resets claim_item_verifications when a new realization moves a paid campaign back to ongoing", async () => {

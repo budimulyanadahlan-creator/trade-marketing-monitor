@@ -28,7 +28,12 @@ import {
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
 import { fetchPusatOfficerIds } from "@/lib/claim-flow-route-data";
-import { claimFlowRoute } from "@/lib/claim-flow-route";
+import {
+  claimFlowRoute,
+  claimInvoiceDraft,
+  type ClaimInvoiceDraft,
+  type CycleRealization,
+} from "@/lib/claim-flow-route";
 import { CampaignDetailClient, type ChildOwnerOption } from "./campaign-detail-client";
 import type { CampaignRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
@@ -79,6 +84,13 @@ export type PusatStageInfo = { applies: boolean; isOfficer: boolean };
  * (klaim lama dengan nominal ketikan cabang).
  */
 export type ClaimInvoiceInfo = { number: string; amount: number; date: string };
+
+/**
+ * Isian awal formulir invoice (Fase 8) untuk akun yang akan mengisinya:
+ * invoice siklus ini yang sudah tersimpan, atau realisasi yang dicatat Finance
+ * pada siklus berjalan — beserta apa yang digantikan saat disimpan.
+ */
+export type ClaimInvoiceDraftInfo = ClaimInvoiceDraft;
 
 // Info budget AA untuk approver: dihitung server-side saat halaman dimuat.
 // Hanya dikirim ke client untuk role approver — angka sisa tidak boleh
@@ -579,6 +591,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     appointedByDocType,
     pusatOfficerIdList,
     claimInvoice,
+    cycleRealizations,
   ] = await Promise.all([
     wantsItemVerifications
       ? supabase
@@ -628,11 +641,49 @@ export default async function CampaignDetailPage({ params }: Props) {
     campaign.claim_invoice_realization_id
       ? fetchClaimInvoice(campaign.id, campaign.claim_invoice_realization_id).catch(() => null)
       : Promise.resolve(null),
+    // Fase 8: realisasi SKP untuk menyusun isian awal invoice. Klien sistem —
+    // alasan sama dengan invoice di atas. Hanya pada status tempat invoice
+    // diisi; hasilnya baru dikirim ke klien setelah pelakunya dipastikan di
+    // bawah. Gagal baca = formulir kosong; server tetap menegakkan aturannya.
+    wantsPusatStage && campaign.status !== "claim_submitted"
+      ? fetchCycleRealizations(campaign.id).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const pusatStage: PusatStageInfo = {
     applies: claimFlowRoute(pusatOfficerIdList) === "pusat",
     isOfficer: pusatOfficerIdList.includes(user.id),
   };
+
+  // Fase 8: isian awal invoice hanya untuk akun yang mengisinya — petugas
+  // Pusat (atau admin) saat Menunggu Pusat; cabang (atau admin) di jalur tanpa
+  // Pusat. Akun lain tidak menerima angka realisasi Finance lewat sini.
+  const isAdminViewer = userRole === "admin" || userRole === "superadmin";
+  let claimInvoiceDraftInfo: ClaimInvoiceDraftInfo | null = null;
+  if (cycleRealizations) {
+    const pointerId = campaign.claim_invoice_realization_id ?? null;
+    const cycleStartedAt = campaign.claim_cycle_started_at ?? null;
+    if (campaign.status === "pusat_review") {
+      if (pusatStage.applies && (pusatStage.isOfficer || isAdminViewer)) {
+        claimInvoiceDraftInfo = claimInvoiceDraft({
+          realizations: cycleRealizations,
+          pointerId,
+          cycleStartedAt,
+          newCycle: campaign.pre_pusat_status === "paid" && !pointerId,
+        });
+      }
+    } else if (
+      !pusatStage.applies &&
+      (isAdminViewer || (userRole === "distributor" && distributorAccess === "act"))
+    ) {
+      const newCycle = campaign.status === "paid";
+      claimInvoiceDraftInfo = claimInvoiceDraft({
+        realizations: cycleRealizations,
+        pointerId: newCycle ? null : pointerId,
+        cycleStartedAt,
+        newCycle,
+      });
+    }
+  }
 
   for (const row of (itemsRaw ?? []) as unknown as ClaimItemRow[]) {
     const info: ClaimItemVerificationInfo = {
@@ -845,6 +896,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       distributorAccess={distributorAccess}
       pusatStage={pusatStage}
       claimInvoice={claimInvoice}
+      claimInvoiceDraft={claimInvoiceDraftInfo}
       nationalParent={nationalParent}
       nationalParentFiles={nationalParentFiles}
       claimOwnerName={claimOwnerName}
@@ -866,6 +918,16 @@ export default async function CampaignDetailPage({ params }: Props) {
       masterBudgets={masterBudgets ?? []}
     />
   );
+}
+
+/** Semua baris realisasi sebuah SKP, seperlunya untuk isian awal invoice. */
+async function fetchCycleRealizations(campaignId: string): Promise<CycleRealization[]> {
+  const { data, error } = await createAdminClient()
+    .from("realizations")
+    .select("id, invoice_number, amount, realization_date, created_at")
+    .eq("campaign_id", campaignId);
+  if (error) throw error;
+  return (data ?? []) as CycleRealization[];
 }
 
 /** Baris realisasi invoice klaim; null bila barisnya sudah dihapus. */

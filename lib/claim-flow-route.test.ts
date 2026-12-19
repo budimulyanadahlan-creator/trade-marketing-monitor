@@ -3,6 +3,10 @@ import {
   CLAIM_FLOW_MESSAGES,
   cancelClaimPusatRouteError,
   claimFlowRoute,
+  claimInvoiceDraft,
+  claimInvoiceOverBudget,
+  manualRealizationError,
+  type CycleRealization,
   claimInvoiceError,
   claimInvoiceOwner,
   forwardToFinanceError,
@@ -802,5 +806,184 @@ describe("submitClaimDirectError", () => {
     expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, date: "2026-12-20" } })).toBe(
       m.invoiceDateFuture
     );
+  });
+});
+
+// ============================================================
+// Fase 8: realisasi di SKP distributor
+// ============================================================
+
+describe("manualRealizationError", () => {
+  it("menolak Tambah Realisasi di SKP yang punya distributor", () => {
+    expect(manualRealizationError({ distributor_id: "edm" })).toBe(
+      CLAIM_FLOW_MESSAGES.manualRealizationDistributor
+    );
+  });
+
+  it("SKP tanpa distributor tetap boleh", () => {
+    expect(manualRealizationError({ distributor_id: null })).toBeNull();
+    expect(manualRealizationError({})).toBeNull();
+  });
+});
+
+describe("claimInvoiceDraft", () => {
+  const row = (
+    id: string,
+    amount: number,
+    created_at: string,
+    extra: Partial<CycleRealization> = {}
+  ): CycleRealization => ({
+    id,
+    invoice_number: `INV-${id}`,
+    amount,
+    realization_date: created_at.slice(0, 10),
+    created_at,
+    ...extra,
+  });
+
+  it("SKP tanpa realisasi: formulir kosong, tidak ada yang digantikan", () => {
+    expect(
+      claimInvoiceDraft({ realizations: [], pointerId: null, cycleStartedAt: null, newCycle: false })
+    ).toEqual({ prefill: null, source: null, replacedCount: 0, replacedTotal: 0, keptTotal: 0 });
+  });
+
+  it("satu realisasi Finance pada SKP yang belum pernah dibayar menjadi isian awal dan digantikan", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [row("a", 1_000_000, "2026-12-01T03:00:00Z")],
+      pointerId: null,
+      cycleStartedAt: null,
+      newCycle: false,
+    });
+    expect(draft).toEqual({
+      prefill: { number: "INV-a", amount: 1_000_000, date: "2026-12-01" },
+      source: "realizations",
+      replacedCount: 1,
+      replacedTotal: 1_000_000,
+      keptTotal: 0,
+    });
+  });
+
+  it("beberapa realisasi siklus berjalan: Nilai = jumlahnya, No. dan Tanggal dari baris terbaru", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [
+        row("b", 300_000, "2026-12-05T03:00:00Z"),
+        row("a", 700_000, "2026-12-01T03:00:00Z"),
+      ],
+      pointerId: null,
+      cycleStartedAt: null,
+      newCycle: false,
+    });
+    expect(draft.prefill).toEqual({ number: "INV-b", amount: 1_000_000, date: "2026-12-05" });
+    expect(draft.replacedCount).toBe(2);
+    expect(draft.replacedTotal).toBe(1_000_000);
+  });
+
+  it("realisasi siklus yang sudah dibayar tidak disentuh; hanya yang dibuat setelah awal siklus", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [
+        row("lama", 2_000_000, "2026-10-01T03:00:00Z"),
+        row("baru", 500_000, "2026-12-10T03:00:00Z"),
+      ],
+      pointerId: null,
+      cycleStartedAt: "2026-11-01T00:00:00Z",
+      newCycle: false,
+    });
+    expect(draft.prefill).toEqual({ number: "INV-baru", amount: 500_000, date: "2026-12-10" });
+    expect(draft.replacedCount).toBe(1);
+    expect(draft.keptTotal).toBe(2_000_000);
+  });
+
+  it("baris yang dibuat tepat pada awal siklus dianggap siklus lama", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [row("lama", 2_000_000, "2026-11-01T00:00:00Z")],
+      pointerId: null,
+      cycleStartedAt: "2026-11-01T00:00:00+00:00",
+      newCycle: false,
+    });
+    expect(draft.prefill).toBeNull();
+    expect(draft.keptTotal).toBe(2_000_000);
+  });
+
+  it("kiriman pertama setelah Dibayar: formulir kosong dan tidak ada yang digantikan", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [row("lama", 2_000_000, "2026-10-01T03:00:00Z")],
+      pointerId: null,
+      cycleStartedAt: null,
+      newCycle: true,
+    });
+    expect(draft).toEqual({
+      prefill: null,
+      source: null,
+      replacedCount: 0,
+      replacedTotal: 0,
+      keptTotal: 2_000_000,
+    });
+  });
+
+  it("invoice siklus ini yang sudah tersimpan menjadi isian awal, bukan realisasi lain", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [
+        row("lama", 2_000_000, "2026-10-01T03:00:00Z"),
+        row("inv", 900_000, "2026-12-10T03:00:00Z"),
+      ],
+      pointerId: "inv",
+      cycleStartedAt: "2026-11-01T00:00:00Z",
+      newCycle: false,
+    });
+    expect(draft).toEqual({
+      prefill: { number: "INV-inv", amount: 900_000, date: "2026-12-10" },
+      source: "saved",
+      replacedCount: 0,
+      replacedTotal: 0,
+      keptTotal: 2_000_000,
+    });
+  });
+
+  it("invoice tersimpan + realisasi Finance lain di siklus yang sama: realisasi itu digantikan (tidak dobel)", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [
+        row("fin", 1_000_000, "2026-12-01T03:00:00Z"),
+        row("inv", 1_000_000, "2026-12-10T03:00:00Z"),
+      ],
+      pointerId: "inv",
+      cycleStartedAt: null,
+      newCycle: false,
+    });
+    expect(draft.source).toBe("saved");
+    expect(draft.prefill?.amount).toBe(1_000_000);
+    expect(draft.replacedCount).toBe(1);
+    expect(draft.replacedTotal).toBe(1_000_000);
+    expect(draft.keptTotal).toBe(0);
+  });
+
+  it("penunjuk ke baris yang sudah dihapus dianggap kosong", () => {
+    const draft = claimInvoiceDraft({
+      realizations: [row("fin", 400_000, "2026-12-01T03:00:00Z")],
+      pointerId: "hilang",
+      cycleStartedAt: null,
+      newCycle: false,
+    });
+    expect(draft.source).toBe("realizations");
+    expect(draft.prefill?.amount).toBe(400_000);
+  });
+});
+
+describe("claimInvoiceOverBudget", () => {
+  it("0 selama total invoice tidak melebihi budget", () => {
+    expect(
+      claimInvoiceOverBudget({ keptTotal: 2_000_000, invoiceAmount: 3_000_000, requestedBudget: 5_000_000 })
+    ).toBe(0);
+  });
+
+  it("mengembalikan kelebihannya saat total semua siklus melebihi budget", () => {
+    expect(
+      claimInvoiceOverBudget({ keptTotal: 2_000_000, invoiceAmount: 3_500_000, requestedBudget: 5_000_000 })
+    ).toBe(500_000);
+  });
+
+  it("tanpa budget atau tanpa nilai invoice tidak ada peringatan", () => {
+    expect(claimInvoiceOverBudget({ keptTotal: 9, invoiceAmount: 9, requestedBudget: 0 })).toBe(0);
+    expect(claimInvoiceOverBudget({ keptTotal: 9, invoiceAmount: 9, requestedBudget: null })).toBe(0);
+    expect(claimInvoiceOverBudget({ keptTotal: 9_000_000, invoiceAmount: 0, requestedBudget: 5 })).toBe(0);
   });
 });

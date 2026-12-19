@@ -183,6 +183,11 @@ export type CampaignRow = {
   pusat_return_note: string | null;
   /** Baris realisasi yang memuat invoice siklus klaim berjalan (migrasi 090). */
   claim_invoice_realization_id: string | null;
+  /**
+   * Awal siklus klaim berjalan (migrasi 095): saat SKP terakhir ditandai
+   * Dibayar. Realisasi yang dibuat sesudahnya milik siklus berjalan.
+   */
+  claim_cycle_started_at: string | null;
   paid_at: string | null;
   paid_note: string | null;
   /** SKP induk nasional (migrasi 074): tanpa distributor, region National. */
@@ -829,7 +834,7 @@ export type Database = {
       };
       campaigns: {
         Row: CampaignRow;
-        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "pre_pusat_status" | "pusat_return_note" | "claim_invoice_realization_id" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by"> & {
+        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "pre_pusat_status" | "pusat_return_note" | "claim_invoice_realization_id" | "claim_cycle_started_at" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by"> & {
           id?: string;
           claim_deadline?: string | null;
           national_closed_at?: string | null;
@@ -850,6 +855,7 @@ export type Database = {
           pre_pusat_status?: CampaignStatus | null;
           pusat_return_note?: string | null;
           claim_invoice_realization_id?: string | null;
+          claim_cycle_started_at?: string | null;
           paid_at?: string | null;
           paid_note?: string | null;
           mechanism?: string;
