@@ -68,16 +68,20 @@ import {
   CLAIM_INVOICE_ITEM_LABEL,
   PUSAT_RETURN_NOTE_MAX_LENGTH,
   SEND_TO_PUSAT_STATUSES,
+  SUBMIT_DIRECT_STATUSES,
   claimInvoiceError,
+  claimInvoiceOwner,
   isPusatDocumentTypeName,
   isPusatRouteClaim,
   todayInJakarta,
+  type ClaimInvoiceOwner,
 } from "@/lib/claim-flow-route";
 import {
   forwardToFinanceAction,
   pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
+  submitClaimDirectAction,
   updateClaimInvoiceAction,
   withdrawFromPusatAction,
 } from "@/app/actions/claim-flow";
@@ -85,7 +89,6 @@ import { BudgetProgress } from "@/components/budget-progress";
 import {
   addRealizationAction,
   deleteRealizationAction,
-  submitKlaimAction,
   cancelKlaimAction,
   approveClaimAction,
   markReadyToPayAction,
@@ -973,7 +976,8 @@ function ClaimAmountEditor({
 // ============================================================
 // Ubah Invoice (Alur Klaim via Pusat Fase 6)
 //
-// Petugas Pusat memperbaiki No. / Nilai / Tanggal Invoice saat Finance meminta
+// Pemilik invoice (petugas Pusat, atau pemegang klaim di jalur tanpa Pusat —
+// Fase 7) memperbaiki No. / Nilai / Tanggal Invoice saat Finance meminta
 // revisi atas Nilai Invoice. Klaim tetap di Finance. Server memeriksa ulang
 // (updateClaimInvoiceError + fungsi update_claim_invoice).
 // ============================================================
@@ -1123,6 +1127,7 @@ export function ClaimChecklistSection({
   claimAmountVerification,
   claimInvoice = null,
   canEditInvoice = false,
+  invoiceOwner = "pusat",
   canAct = true,
 }: {
   campaignId: string;
@@ -1133,15 +1138,20 @@ export function ClaimChecklistSection({
   claimAmount: number | null;
   claimAmountVerification: ClaimItemVerificationInfo | null;
   /**
-   * Invoice Pusat (Fase 3): item nominal berlabel "Nilai Invoice" beserta No.
-   * dan Tanggal Invoice, dan cabang tidak mengubah angkanya.
+   * Invoice klaim (Fase 3 & 7): item nominal berlabel "Nilai Invoice" beserta
+   * No. dan Tanggal Invoice; angkanya hanya berubah lewat Ubah Invoice.
    */
   claimInvoice?: ClaimInvoiceInfo | null;
   /**
-   * Fase 6: akun ini petugas Pusat efektif (atau admin) pada klaim jalur Pusat
-   * — boleh mengubah invoice selama item Nilai Invoice diminta revisi.
+   * Fase 6 & 7: akun ini pemilik invoice (atau admin) — boleh mengubah invoice
+   * selama item Nilai Invoice diminta revisi.
    */
   canEditInvoice?: boolean;
+  /**
+   * Fase 7: pemilik invoice — petugas Pusat (klaim jalur Pusat) atau pemegang
+   * klaim (jalur tanpa Pusat). Hanya menentukan keterangan revisi.
+   */
+  invoiceOwner?: ClaimInvoiceOwner;
   /**
    * false = distributor hanya lihat (Pusat induk → SKP anak perusahaan).
    * Baris dokumen terkunci tetap aktif bagi pengunggah khususnya
@@ -1416,16 +1426,16 @@ export function ClaimChecklistSection({
           // Phase 3 (Loop Revisi): distributor edits the nominal in place
           // instead of the plain read-only figure, but only while finance
           // has it marked revision_requested.
-          // Klaim ber-invoice: angkanya milik Pusat (baris realisasi), cabang
-          // tidak mengubahnya (server menolak juga).
+          // Klaim ber-invoice: angkanya baris realisasi — diubah lewat Ubah
+          // Invoice oleh pemilik invoicenya, bukan lewat Edit Nominal.
           const canEditAmount =
             canActAsDistributor &&
             !claimInvoice &&
             campaignStatus === "claim_submitted" &&
             claimAmountVerification.status === "revision_requested";
           const amountItemLabel = claimInvoice ? CLAIM_INVOICE_ITEM_LABEL : "Nominal Klaim";
-          // Fase 6: revisi Nilai Invoice diperbaiki petugas Pusat di tempat —
-          // klaim tidak ditarik dari Finance.
+          // Fase 6 & 7: revisi Nilai Invoice diperbaiki pemilik invoicenya di
+          // tempat — klaim tidak ditarik dari Finance.
           const invoiceRevisionOpen =
             !!claimInvoice &&
             campaignStatus === "claim_submitted" &&
@@ -1462,9 +1472,13 @@ export function ClaimChecklistSection({
                     <p className="mt-1.5 text-[11px] text-amber-400">
                       {canEditInvoiceNow
                         ? "Finance meminta revisi — perbaiki invoice ini."
-                        : isDistributor
-                          ? "Finance meminta revisi — diperbaiki oleh Pusat."
-                          : "Revisi diminta — menunggu perbaikan dari Pusat."}
+                        : invoiceOwner === "pusat"
+                          ? isDistributor
+                            ? "Finance meminta revisi — diperbaiki oleh Pusat."
+                            : "Revisi diminta — menunggu perbaikan dari Pusat."
+                          : isDistributor
+                            ? "Finance meminta revisi — diperbaiki oleh pemegang klaim."
+                            : "Revisi diminta — menunggu perbaikan dari distributor."}
                     </p>
                   )}
                 </div>
@@ -1485,65 +1499,125 @@ export function ClaimChecklistSection({
 }
 
 // ============================================================
-// Submit Klaim Dialog
+// Submit Klaim Dialog (Alur Klaim via Pusat Fase 7 — jalur tanpa Pusat)
+//
+// Perusahaan tanpa petugas Pusat: cabang mengajukan klaim langsung ke Finance
+// dengan No. / Nilai / Tanggal Invoice. Dokumen yang kurang hanya peringatan.
+// Server memeriksa ulang (submitClaimDirectError + fungsi submit_claim_direct).
 // ============================================================
 
 function SubmitKlaimDialog({
   campaignId,
+  savedInvoice,
+  missingDocs,
   open,
   onOpenChange,
 }: {
   campaignId: string;
+  /** Invoice siklus berjalan (pengajuan ulang setelah dibatalkan) — isian awal. */
+  savedInvoice: ClaimInvoiceInfo | null;
+  /** Dokumen wajib yang belum ada filenya. */
+  missingDocs: string[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const [amount, setAmount] = useState("");
+  const [invoiceNumber, setInvoiceNumber] = useState(savedInvoice?.number ?? "");
+  const [amount, setAmount] = useState(savedInvoice ? String(savedInvoice.amount) : "");
+  const [invoiceDate, setInvoiceDate] = useState(savedInvoice?.date ?? "");
   const [isPending, startTransition] = useTransition();
+  const today = todayInJakarta();
+  const parsedAmount = Number(amount || "0");
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const parsedAmount = Number(amount.replace(/\D/g, ""));
-    if (!parsedAmount || parsedAmount <= 0) {
-      toast.error("Masukkan nominal klaim yang valid");
+    const invalid = claimInvoiceError(
+      { number: invoiceNumber, amount: parsedAmount, date: invoiceDate },
+      today
+    );
+    if (invalid) {
+      toast.error(invalid);
       return;
     }
 
     startTransition(async () => {
-      const result = await submitKlaimAction(campaignId, parsedAmount);
+      const result = await submitClaimDirectAction(campaignId, {
+        invoiceNumber: invoiceNumber.trim(),
+        invoiceAmount: parsedAmount,
+        invoiceDate,
+      });
 
       if (result.error) {
         toast.error(result.error);
         return;
       }
 
-      toast.success("Klaim berhasil diajukan");
-      setAmount("");
+      toast.success("Klaim berhasil diajukan ke Finance");
       onOpenChange(false);
     });
   }
 
-  const parsedAmount = Number(amount.replace(/\D/g, "") || "0");
-
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(o) => !isPending && onOpenChange(o)}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Ajukan Klaim</DialogTitle>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-slate-300">
+            Isi invoice yang ditagihkan untuk SKP ini. Nilai Invoice menjadi nominal klaim yang
+            diverifikasi Finance.
+          </p>
+
           <div className="space-y-1.5">
-            <Label htmlFor="claim-amount">Nominal Klaim (IDR)</Label>
+            <Label htmlFor="claim-invoice-number">No. Invoice</Label>
             <Input
-              id="claim-amount"
+              id="claim-invoice-number"
+              value={invoiceNumber}
+              onChange={(e) => setInvoiceNumber(e.target.value)}
+              maxLength={100}
+              required
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="claim-invoice-amount">Nilai Invoice (IDR)</Label>
+            <Input
+              id="claim-invoice-amount"
+              inputMode="numeric"
               placeholder="contoh: 5000000"
               value={amount}
               onChange={(e) => setAmount(e.target.value.replace(/[^0-9]/g, ""))}
               required
             />
-            {amount && (
-              <p className="text-xs text-slate-400">{formatIDR(parsedAmount)}</p>
-            )}
+            {amount && <p className="text-xs text-slate-400">{formatIDR(parsedAmount)}</p>}
           </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="claim-invoice-date">Tanggal Invoice</Label>
+            <Input
+              id="claim-invoice-date"
+              type="date"
+              max={today}
+              value={invoiceDate}
+              onChange={(e) => setInvoiceDate(e.target.value)}
+              required
+            />
+          </div>
+
+          {missingDocs.length > 0 && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
+              <p className="flex items-center gap-2 text-xs font-medium text-amber-200">
+                <TriangleAlert className="h-3.5 w-3.5 flex-shrink-0" />
+                {missingDocs.length} dokumen wajib belum diunggah
+              </p>
+              <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-xs text-amber-300/90">
+                {missingDocs.map((name) => (
+                  <li key={name}>{name}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-amber-300/80">
+                Anda tetap bisa mengajukan; Finance akan melihat dokumen ini belum ada.
+              </p>
+            </div>
+          )}
 
           <DialogFooter>
             <Button
@@ -1554,9 +1628,9 @@ function SubmitKlaimDialog({
             >
               Batal
             </Button>
-            <Button type="submit" disabled={isPending || !amount}>
+            <Button type="submit" disabled={isPending}>
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
-              Ajukan
+              {missingDocs.length > 0 ? "Tetap ajukan" : "Ajukan"}
             </Button>
           </DialogFooter>
         </form>
@@ -2329,9 +2403,9 @@ export function RealizationsSection({
   realizations,
   canAddRealization,
   canSubmitKlaim,
+  submitKlaimSavedInvoice = null,
   canSendToPusat = false,
   sendToPusatMissingDocs = [],
-  submitKlaimAwaitingRealization = false,
   canCancelKlaim,
   canApproveClaim,
   approveClaimReady,
@@ -2343,18 +2417,17 @@ export function RealizationsSection({
   campaign: CampaignWithJoins;
   realizations: RealizationWithCreator[];
   canAddRealization: boolean;
+  /**
+   * Jalur tanpa Pusat (Fase 7): Submit Klaim ber-invoice langsung ke Finance
+   * dari Disetujui, Berjalan, atau Dibayar.
+   */
   canSubmitKlaim: boolean;
+  /** Invoice siklus berjalan — isian awal dialog Submit Klaim. */
+  submitKlaimSavedInvoice?: ClaimInvoiceInfo | null;
   /** Jalur Pusat: tombol Kirim ke Pusat menggantikan Submit Klaim. */
   canSendToPusat?: boolean;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan di dialog). */
   sendToPusatMissingDocs?: string[];
-  /**
-   * Distributor pemilik klaim melihat SKP berstatus Disetujui: Submit Klaim
-   * baru aktif setelah Finance mencatat realisasi (status Berjalan). Tombol
-   * tetap tampil (nonaktif) dengan keterangan, supaya tidak dikira terhalang
-   * dokumen yang belum lengkap.
-   */
-  submitKlaimAwaitingRealization?: boolean;
   canCancelKlaim: boolean;
   canApproveClaim: boolean;
   approveClaimReady: boolean;
@@ -2439,17 +2512,6 @@ export function RealizationsSection({
             <Button size="sm" variant="outline" onClick={() => setSendToPusatOpen(true)}>
               <Send className="h-4 w-4" />
               Kirim ke Pusat
-            </Button>
-          )}
-          {!canSubmitKlaim && submitKlaimAwaitingRealization && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled
-              title="Menunggu Finance mencatat realisasi"
-            >
-              <Receipt className="h-4 w-4" />
-              Submit Klaim
             </Button>
           )}
           {canCancelKlaim && (
@@ -2541,17 +2603,6 @@ export function RealizationsSection({
         </div>
       </div>
 
-      {!canSubmitKlaim && submitKlaimAwaitingRealization && (
-        <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2.5">
-          <Clock className="h-4 w-4 text-amber-400 mt-0.5 flex-shrink-0" />
-          <p className="text-xs text-amber-300/90">
-            Menunggu Finance mencatat realisasi. Tombol Submit Klaim dan isian nominal
-            klaim aktif setelah realisasi dicatat (status Berjalan). Kelengkapan
-            dokumen, termasuk dokumen pajak, tidak menghalangi pengajuan.
-          </p>
-        </div>
-      )}
-
       {/* Progress bar */}
       {campaign.requested_budget > 0 && (
         <div className="mb-4 p-3 rounded-lg border border-white/6 bg-white/2">
@@ -2642,6 +2693,8 @@ export function RealizationsSection({
 
       <SubmitKlaimDialog
         campaignId={campaign.id}
+        savedInvoice={submitKlaimSavedInvoice}
+        missingDocs={sendToPusatMissingDocs}
         open={submitKlaimOpen}
         onOpenChange={setSubmitKlaimOpen}
       />
@@ -2735,7 +2788,10 @@ function ClaimHistorySection({ events }: { events: ClaimEventWithActor[] }) {
               </div>
               {entry.action === "submitted" && entry.claim_amount != null && (
                 <p className="mt-1 text-sm text-slate-400">
-                  Nominal klaim: {formatIDR(entry.claim_amount)}
+                  {/* Catatan berisi No. & tanggal invoice = pengajuan ber-invoice (Fase 7). */}
+                  {entry.note
+                    ? `Nilai Invoice: ${formatIDR(entry.claim_amount)} · ${entry.note}`
+                    : `Nominal klaim: ${formatIDR(entry.claim_amount)}`}
                 </p>
               )}
               {entry.action === "forwarded_to_finance" && (
@@ -3489,22 +3545,31 @@ export function CampaignDetailClient({
       )
     : null;
 
+  // Fase 7: di perusahaan tanpa petugas Pusat, cabang mengajukan klaim langsung
+  // ke Finance dari Disetujui, Berjalan, atau Dibayar dengan invoice — tanpa
+  // menunggu realisasi Finance. SKP induk nasional tidak menerima klaim
+  // langsung. Server memeriksa ulang (submitClaimDirectError + fungsi
+  // submit_claim_direct).
   const canSubmitKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
     distributorCanAct &&
-    !onPusatRoute &&
-    campaign.status === "ongoing";
-
-  // Distributor yang boleh bertindak melihat Submit Klaim nonaktif selama
-  // SKP masih Disetujui (belum ada realisasi dari Finance). SKP induk
-  // nasional tidak menerima klaim langsung.
-  const submitKlaimAwaitingRealization =
-    userRole === "distributor" &&
-    distributorCanAct &&
-    !distributorReadOnly &&
     !isNational &&
-    !onPusatRoute &&
-    campaign.status === "approved";
+    !pusatStage.applies &&
+    SUBMIT_DIRECT_STATUSES.includes(campaign.status);
+  // Dari Dibayar pengajuan berikutnya siklus baru: invoice lama bukan isian awal.
+  const submitKlaimSavedInvoice = campaign.status === "paid" ? null : (claimInvoice ?? null);
+
+  // Fase 7: invoice klaim yang sedang di Finance diperbaiki pemiliknya — petugas
+  // Pusat pada klaim jalur Pusat, pemegang klaim pada klaim tanpa tahap Pusat
+  // (atau bila petugas Pusatnya sudah tidak ada). Admin selalu boleh. Server
+  // memeriksa ulang (updateClaimInvoiceError + fungsi update_claim_invoice).
+  const invoiceOwner = claimInvoiceOwner(campaign, pusatStage.applies ? ["officer"] : []);
+  const canEditInvoice =
+    campaign.status === "claim_submitted" &&
+    (isAdminOrSuperadmin ||
+      (invoiceOwner === "pusat"
+        ? pusatStage.isOfficer
+        : userRole === "distributor" && distributorCanAct && isClaimSender));
 
   const canCancelKlaim =
     ["distributor", "admin", "superadmin"].includes(userRole) &&
@@ -3558,7 +3623,6 @@ export function CampaignDetailClient({
     canAddRealization ||
     canSubmitKlaim ||
     canSendToPusat ||
-    submitKlaimAwaitingRealization ||
     canCancelKlaim ||
     canApproveClaim ||
     canMarkReadyToPay ||
@@ -3850,7 +3914,7 @@ export function CampaignDetailClient({
               {isCancelledChild || distributorReadOnly
                 ? ""
                 : userRole === "distributor"
-                  ? "Unggah dokumen dan isi checklist di sini; setelah Finance mencatat realisasi, ajukan nominal klaim Anda. Klaim ini tidak memakai tanda terima."
+                  ? "Unggah dokumen dan isi checklist di sini, lalu ajukan klaim Anda. Klaim ini tidak memakai tanda terima."
                   : "Alur klaim berjalan di sini seperti SKP biasa. Nilai SKP dan komitmen budget hanya ada di SKP induk."}
             </p>
             {nationalClaimDeadline && !isCancelledChild && (
@@ -4364,9 +4428,9 @@ export function CampaignDetailClient({
           realizations={realizations}
           canAddRealization={canAddRealization}
           canSubmitKlaim={canSubmitKlaim}
+          submitKlaimSavedInvoice={submitKlaimSavedInvoice}
           canSendToPusat={canSendToPusat}
           sendToPusatMissingDocs={sendToPusatMissingDocs}
-          submitKlaimAwaitingRealization={submitKlaimAwaitingRealization}
           canCancelKlaim={canCancelKlaim}
           canApproveClaim={canApproveClaim}
           approveClaimReady={approveClaimReady}
@@ -4388,7 +4452,8 @@ export function CampaignDetailClient({
           claimAmount={campaign.claim_amount}
           claimAmountVerification={claimAmountVerification}
           claimInvoice={claimInvoice}
-          canEditInvoice={canPullBackToPusat}
+          canEditInvoice={canEditInvoice}
+          invoiceOwner={invoiceOwner}
           canAct={distributorCanAct && !holderLocked}
         />
       )}

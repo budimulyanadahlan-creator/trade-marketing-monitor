@@ -29,6 +29,7 @@ import {
   pullBackToPusatAction,
   returnToCabangAction,
   sendToPusatAction,
+  submitClaimDirectAction,
   updateClaimInvoiceAction,
   withdrawFromPusatAction,
 } from "./claim-flow";
@@ -907,7 +908,7 @@ describe("updateClaimInvoiceAction", () => {
     );
   });
 
-  it("cabang pengirim ditolak", async () => {
+  it("klaim jalur Pusat: cabang pengirim ditolak", async () => {
     const { rpc } = setupEdit({ userId: "cabang-1", profile: CABANG });
     const result = await updateClaimInvoiceAction("camp-1", INPUT);
 
@@ -943,10 +944,10 @@ describe("updateClaimInvoiceAction", () => {
     }
   });
 
-  it("ditolak pada klaim lama tanpa tanda jalur Pusat dan saat masih Menunggu Pusat", async () => {
-    let r = setupEdit({ campaign: { ...FORWARDED, pre_pusat_status: null } });
+  it("ditolak pada klaim tanpa invoice dan saat masih Menunggu Pusat", async () => {
+    let r = setupEdit({ campaign: { ...FORWARDED, claim_invoice_realization_id: null } });
     expect(await updateClaimInvoiceAction("camp-1", INPUT)).toEqual({
-      error: CLAIM_FLOW_MESSAGES.invoiceEditNotPusatRoute,
+      error: CLAIM_FLOW_MESSAGES.invoiceEditNoInvoice,
     });
     expect(r.rpc).not.toHaveBeenCalled();
 
@@ -987,6 +988,224 @@ describe("updateClaimInvoiceAction", () => {
     setupEdit();
     vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
     const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+    expect(result).toEqual({ success: true });
+  });
+
+  describe("jalur tanpa Pusat (Fase 7)", () => {
+    const DIRECT = { ...FORWARDED, pre_pusat_status: null };
+
+    it("pemegang klaim memperbaiki invoicenya sendiri; Finance diberi tahu", async () => {
+      const { rpc } = setupEdit({
+        userId: "cabang-1",
+        profile: CABANG,
+        campaign: DIRECT,
+        officerIds: [],
+      });
+      const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+      expect(result).toEqual({ success: true });
+      expect(rpc).toHaveBeenCalledWith("update_claim_invoice", {
+        p_campaign_id: "camp-1",
+        p_actor_id: "cabang-1",
+        p_invoice_number: "INV-1R",
+        p_invoice_amount: 900000,
+        p_invoice_date: "2026-12-01",
+      });
+      expect(insertNotifications).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ type: "claim_invoice_updated", recipientIds: ["rara"] })
+      );
+    });
+
+    it("rekan seregion yang bukan pemegang klaim ditolak", async () => {
+      const { rpc } = setupEdit({
+        userId: "cabang-2",
+        profile: CABANG,
+        campaign: DIRECT,
+        officerIds: [],
+      });
+      expect(await updateClaimInvoiceAction("camp-1", INPUT)).toEqual({
+        error: CLAIM_FLOW_MESSAGES.invoiceEditNotHolder,
+      });
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it("pemegang klaim yang pindah region ditolak", async () => {
+      const { rpc } = setupEdit({
+        userId: "cabang-1",
+        profile: { ...CABANG, region_id: "bdg" },
+        campaign: DIRECT,
+        officerIds: [],
+      });
+      const result = await updateClaimInvoiceAction("camp-1", INPUT);
+
+      expect(result.error).toBeTruthy();
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it("akun Pusat yang bukan pemegang klaim ditolak", async () => {
+      const { rpc } = setupEdit({ campaign: DIRECT, officerIds: [] });
+      expect(await updateClaimInvoiceAction("camp-1", INPUT)).toEqual({
+        error: CLAIM_FLOW_MESSAGES.invoiceEditNotHolder,
+      });
+      expect(rpc).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("submitClaimDirectAction", () => {
+  const INPUT = { invoiceNumber: " INV-7 ", invoiceAmount: 2500000, invoiceDate: "2026-12-01" };
+
+  function setupSubmit(opts: Parameters<typeof setup>[0] = {}) {
+    const r = setup({ officerIds: [], ...opts });
+    vi.mocked(fetchActiveFinanceIds).mockResolvedValue(["rara"]);
+    vi.mocked(fetchUserRecipients).mockResolvedValue([
+      { id: "rara", email: "rara@example.com", name: "Rara" },
+    ]);
+    return r;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("cabang mengajukan SKP Disetujui langsung ke Finance lewat fungsi database", async () => {
+    const { rpc } = setupSubmit();
+    const result = await submitClaimDirectAction("camp-1", INPUT);
+
+    expect(result).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledWith("submit_claim_direct", {
+      p_campaign_id: "camp-1",
+      p_actor_id: "cabang-1",
+      p_invoice_number: "INV-7",
+      p_invoice_amount: 2500000,
+      p_invoice_date: "2026-12-01",
+    });
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns/camp-1");
+    expect(revalidatePath).toHaveBeenCalledWith("/campaigns");
+  });
+
+  it("boleh dari Berjalan dan Dibayar, tanpa menunggu realisasi Finance", async () => {
+    for (const status of ["ongoing", "paid"]) {
+      const { rpc } = setupSubmit({ campaign: { ...CAMPAIGN, status } });
+      expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({ success: true });
+      expect(rpc).toHaveBeenCalled();
+    }
+  });
+
+  it("Finance mendapat notifikasi lonceng dan email berisi invoice", async () => {
+    setupSubmit();
+    await submitClaimDirectAction("camp-1", INPUT);
+
+    expect(insertNotifications).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        type: "claim_submitted",
+        recipientIds: ["rara"],
+        campaignId: "camp-1",
+        actorId: "cabang-1",
+        body: expect.stringContaining("INV-7"),
+      })
+    );
+    expect(sendClaimForwardedToFinanceEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        direct: true,
+        to: [{ id: "rara", email: "rara@example.com", name: "Rara" }],
+        invoiceNumber: "INV-7",
+        invoiceAmount: 2500000,
+        forwarderName: "Handoko",
+        missingDocumentNames: ["Faktur Pajak"],
+      })
+    );
+  });
+
+  it("ditolak tanpa isian invoice lengkap, sebelum menyentuh database", async () => {
+    for (const [input, error] of [
+      [{ ...INPUT, invoiceNumber: " " }, CLAIM_FLOW_MESSAGES.invoiceNumberRequired],
+      [{ ...INPUT, invoiceAmount: 0 }, CLAIM_FLOW_MESSAGES.invoiceAmountInvalid],
+      [{ ...INPUT, invoiceDate: "" }, CLAIM_FLOW_MESSAGES.invoiceDateRequired],
+      [{ ...INPUT, invoiceDate: "2999-01-01" }, CLAIM_FLOW_MESSAGES.invoiceDateFuture],
+    ] as const) {
+      const { rpc } = setupSubmit();
+      expect(await submitClaimDirectAction("camp-1", input)).toEqual({ error });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  });
+
+  it("perusahaan yang punya petugas Pusat ditolak — jalurnya Kirim ke Pusat", async () => {
+    const { rpc } = setupSubmit({ officerIds: ["meriana"] });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.submitHasPusatStage,
+    });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("cabang region lain, Finance, dan SKP induk nasional ditolak", async () => {
+    let r = setupSubmit({ profile: { ...CABANG, region_id: "bdg" } });
+    expect((await submitClaimDirectAction("camp-1", INPUT)).error).toBeTruthy();
+    expect(r.rpc).not.toHaveBeenCalled();
+
+    r = setupSubmit({ profile: { ...CABANG, role: "finance", distributor_id: null } });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.submitNotAllowedRole,
+    });
+    expect(r.rpc).not.toHaveBeenCalled();
+
+    r = setupSubmit({
+      userId: "adm",
+      profile: { ...CABANG, role: "admin", distributor_id: null },
+      campaign: { ...CAMPAIGN, is_national: true, distributor_id: null },
+    });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.submitNationalParent,
+    });
+    expect(r.rpc).not.toHaveBeenCalled();
+  });
+
+  it("status selain Disetujui / Berjalan / Dibayar ditolak", async () => {
+    const { rpc } = setupSubmit({ campaign: { ...CAMPAIGN, status: "claim_submitted" } });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({
+      error: CLAIM_FLOW_MESSAGES.submitStatusClosed,
+    });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("admin boleh mengajukan sebagai jalan terakhir", async () => {
+    const { rpc } = setupSubmit({
+      userId: "adm",
+      profile: { ...CABANG, role: "admin", distributor_id: null },
+    });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({ success: true });
+    expect(rpc).toHaveBeenCalled();
+  });
+
+  it("klaim turunan SKP nasional: hanya pemiliknya yang mengajukan", async () => {
+    const CHILD = { ...CAMPAIGN, parent_campaign_id: "induk-1", claim_owner_id: "cabang-1" };
+    let r = setupSubmit({ campaign: CHILD });
+    expect(await submitClaimDirectAction("camp-1", INPUT)).toEqual({ success: true });
+    expect(r.rpc).toHaveBeenCalled();
+
+    r = setupSubmit({ userId: "cabang-2", campaign: CHILD });
+    expect((await submitClaimDirectAction("camp-1", INPUT)).error).toBeTruthy();
+    expect(r.rpc).not.toHaveBeenCalled();
+  });
+
+  it("penolakan database diteruskan sebagai error, tanpa notifikasi", async () => {
+    setupSubmit({ rpcError: { message: "No. Invoice harus diisi" } });
+    const result = await submitClaimDirectAction("camp-1", INPUT);
+
+    expect(result).toEqual({ error: "No. Invoice harus diisi" });
+    expect(insertNotifications).not.toHaveBeenCalled();
+    expect(sendClaimForwardedToFinanceEmail).not.toHaveBeenCalled();
+  });
+
+  it("gagal menyimpan notifikasi atau mengirim email tidak menggagalkan pengajuan", async () => {
+    setupSubmit();
+    vi.mocked(insertNotifications).mockRejectedValueOnce(new Error("db down"));
+    vi.mocked(sendClaimForwardedToFinanceEmail).mockRejectedValueOnce(new Error("smtp down"));
+    const result = await submitClaimDirectAction("camp-1", INPUT);
 
     expect(result).toEqual({ success: true });
   });

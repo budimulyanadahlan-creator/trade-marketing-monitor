@@ -1269,6 +1269,11 @@ export interface ClaimForwardedToFinanceEmailOptions {
   regionName?: string | null;
   /** Petugas Pusat (atau admin) yang menekan Teruskan ke Finance. */
   forwarderName?: string | null;
+  /**
+   * true = klaim diajukan cabang langsung ke Finance (perusahaan tanpa petugas
+   * Pusat, Fase 7); `forwarderName` = akun yang menekan Submit Klaim.
+   */
+  direct?: boolean;
   invoiceNumber: string;
   invoiceAmount: number;
   /** "YYYY-MM-DD". */
@@ -1277,7 +1282,10 @@ export interface ClaimForwardedToFinanceEmailOptions {
   missingDocumentNames?: string[];
 }
 
-/** Petugas Pusat meneruskan klaim → semua akun Finance aktif (Fase 3). */
+/**
+ * Klaim sampai ke Finance → semua akun Finance aktif: diteruskan petugas Pusat
+ * (Fase 3) atau diajukan cabang langsung di jalur tanpa Pusat (Fase 7).
+ */
 export async function sendClaimForwardedToFinanceEmail(opts: ClaimForwardedToFinanceEmailOptions) {
   if (!claimFlowEmailReady("claim forwarded to Finance")) return;
 
@@ -1305,8 +1313,9 @@ export async function sendClaimForwardedToFinanceEmail(opts: ClaimForwardedToFin
         html: buildClaimFlowHtml({
           recipientName: name,
           heading: "Klaim Siap Diverifikasi",
-          intro:
-            "Pusat distributor meneruskan klaim SKP berikut ke Finance. Klaim menunggu verifikasi dokumen dan Nilai Invoice.",
+          intro: opts.direct
+            ? "Distributor mengajukan klaim SKP berikut ke Finance. Klaim menunggu verifikasi dokumen dan Nilai Invoice."
+            : "Pusat distributor meneruskan klaim SKP berikut ke Finance. Klaim menunggu verifikasi dokumen dan Nilai Invoice.",
           rows: [
             ["Nama Campaign", opts.campaignName],
             ["No. SKP", opts.skpNumber],
@@ -1315,7 +1324,7 @@ export async function sendClaimForwardedToFinanceEmail(opts: ClaimForwardedToFin
             ["No. Invoice", opts.invoiceNumber],
             ["Nilai Invoice", amountFormatted],
             ["Tanggal Invoice", dateFormatted],
-            ["Diteruskan oleh", opts.forwarderName],
+            [opts.direct ? "Diajukan oleh" : "Diteruskan oleh", opts.forwarderName],
             ["Dokumen belum ada", missing.length > 0 ? missing.join(", ") : null],
           ],
           campaignUrl,

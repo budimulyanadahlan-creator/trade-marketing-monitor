@@ -3,16 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
-import {
-  sendClaimSubmittedEmail,
-  sendMarkedAsPaidEmail,
-  sendClaimApprovedEmail,
-  sendSpecialUploaderClaimSubmittedEmail,
-} from "@/lib/email";
-import { fetchSpecialUploadersAwaitedOnSubmit } from "@/lib/claim-document-uploaders-data";
+import { sendMarkedAsPaidEmail, sendClaimApprovedEmail } from "@/lib/email";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 import {
-  ensureClaimItemVerifications,
   resetAllClaimItemVerifications,
   resetClaimItemToPending,
 } from "@/lib/claim-item-verifications";
@@ -21,7 +14,7 @@ import {
   distributorClaimActionError,
 } from "@/lib/distributor-campaign-guard";
 import { cancelClaimPusatRouteError } from "@/lib/claim-flow-route";
-import { claimSubmittedCreatorId, nationalParentActivityError } from "@/lib/national-skp";
+import { nationalParentActivityError } from "@/lib/national-skp";
 import type { CampaignStatus, DistributorScope } from "@/types/database";
 
 async function requireActiveUser() {
@@ -190,150 +183,11 @@ export async function deleteRealizationAction(
 }
 
 // ============================================================
-// SUBMIT KLAIM (Distributor — ongoing → claim_submitted;
-// admin/superadmin can also use this as a fallback)
+// SUBMIT KLAIM pindah ke app/actions/claim-flow.ts (Alur Klaim via Pusat
+// Fase 7): submitClaimDirectAction mewajibkan No. / Nilai / Tanggal Invoice dan
+// berjalan lewat fungsi database submit_claim_direct. Submit Klaim lama (nominal
+// ketikan cabang, menunggu realisasi Finance) sudah dihapus.
 // ============================================================
-
-const submitKlaimSchema = z.object({
-  claimAmount: z.coerce.number().min(1, "Nominal klaim harus lebih dari 0"),
-});
-
-export async function submitKlaimAction(
-  campaignId: string,
-  claimAmount: number
-): Promise<{ error?: string; success?: boolean }> {
-  try {
-    const { supabase, userId, profile } = await requireActiveUser();
-
-    if (!["distributor", "admin", "superadmin"].includes(profile.role)) {
-      return { error: "Hanya distributor atau admin yang dapat mengajukan klaim" };
-    }
-
-    const parsed = submitKlaimSchema.safeParse({ claimAmount });
-    if (!parsed.success) {
-      return { error: parsed.error.issues[0]?.message ?? "Nominal klaim tidak valid" };
-    }
-
-    const { data: campaign } = await supabase
-      .from("campaigns")
-      .select(
-        "id, status, name, created_by, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id"
-      )
-      .eq("id", campaignId)
-      .single();
-
-    if (!campaign) return { error: "SKP tidak ditemukan" };
-
-    // SKP induk nasional tidak menerima pengajuan klaim (juga untuk admin).
-    const nationalError = nationalParentActivityError(campaign);
-    if (nationalError) return { error: nationalError };
-
-    const guardError = distributorClaimActionError(
-      { ...profile, id: userId },
-      {
-        distributor_id: campaign.distributor_id ?? null,
-        region_id: campaign.region_id ?? null,
-        parent_campaign_id: campaign.parent_campaign_id ?? null,
-        claim_owner_id: campaign.claim_owner_id ?? null,
-      }
-    );
-    if (guardError) return { error: guardError };
-
-    if (campaign.status !== "ongoing") {
-      return {
-        error:
-          "Hanya SKP berstatus Ongoing yang dapat diajukan klaimnya",
-      };
-    }
-
-    const submittedAt = new Date().toISOString();
-
-    const { error } = await supabase
-      .from("campaigns")
-      .update({
-        status: "claim_submitted" as CampaignStatus,
-        claim_amount: parsed.data.claimAmount,
-        claim_submitted_at: submittedAt,
-        claim_submitted_by: userId,
-      })
-      .eq("id", campaignId);
-
-    if (error) return { error: error.message };
-
-    revalidatePath(`/campaigns/${campaignId}`);
-    revalidatePath("/campaigns");
-
-    // Best-effort: the status change above already succeeded, so a failure
-    // recording history or sending notifications shouldn't fail the action.
-    try {
-      await supabase.from("claim_events").insert({
-        campaign_id: campaignId,
-        actor_id: userId,
-        action: "submitted",
-        claim_amount: parsed.data.claimAmount,
-      });
-    } catch (historyErr) {
-      console.error("[submitKlaimAction] claim_events insert error:", historyErr);
-    }
-
-    // Best-effort: creates the per-item verification rows (documents +
-    // nominal) finance will decide on. Uses the admin client — this is a
-    // system side effect of submitting, not a finance/admin decision, and
-    // the INSERT policy on claim_item_verifications is scoped to those
-    // roles only.
-    try {
-      await ensureClaimItemVerifications(
-        createAdminClient(),
-        campaignId,
-        campaign.promotion_category_id
-      );
-    } catch (syncErr) {
-      console.error("[submitKlaimAction] claim_item_verifications sync error:", syncErr);
-    }
-
-    try {
-      // Klaim turunan SKP nasional: pembuat turunan adalah distributor itu
-      // sendiri, jadi email ditujukan ke pembuat SKP induk (Fase 4).
-      let parentCampaign: { created_by: string | null } | null = null;
-      if (campaign.parent_campaign_id) {
-        const { data: parentRaw } = await createAdminClient()
-          .from("campaigns")
-          .select("created_by")
-          .eq("id", campaign.parent_campaign_id)
-          .maybeSingle();
-        parentCampaign = parentRaw ?? null;
-      }
-      await notifyClaimSubmitted({
-        campaignId,
-        campaignName: campaign.name,
-        claimAmount: parsed.data.claimAmount,
-        creatorId: claimSubmittedCreatorId(campaign, parentCampaign),
-        submittedAt,
-      });
-    } catch (notifyErr) {
-      console.error("[submitKlaimAction] Notification error:", notifyErr);
-    }
-
-    // Pengunggah khusus (mis. Meriana untuk Surat Pengantar Klaim) diberi
-    // tahu bila dokumen yang ia pegang belum ada di SKP ini. Saklarnya
-    // terpisah: CLAIM_UPLOADER_EMAIL_ENABLED.
-    try {
-      await notifySpecialUploadersClaimSubmitted({
-        campaignId,
-        campaignName: campaign.name,
-        claimAmount: parsed.data.claimAmount,
-        submittedAt,
-        submitterId: userId,
-      });
-    } catch (notifyErr) {
-      console.error("[submitKlaimAction] Special uploader notification error:", notifyErr);
-    }
-
-    return { success: true };
-  } catch (e) {
-    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
-  }
-}
 
 // ============================================================
 // CANCEL KLAIM (Distributor — claim_submitted → ongoing;
@@ -489,13 +343,12 @@ export async function updateClaimAmountAction(
       };
     }
 
-    // Alur Klaim via Pusat Fase 3: nominal klaim ber-invoice adalah Nilai
-    // Invoice yang ditulis Pusat dan tersimpan sebagai baris realisasi —
-    // mengubah claim_amount saja akan membuat keduanya berbeda.
+    // Alur Klaim via Pusat Fase 3 & 7: nominal klaim ber-invoice adalah Nilai
+    // Invoice yang tersimpan sebagai baris realisasi — mengubah claim_amount
+    // saja akan membuat keduanya berbeda. Jalurnya Ubah Invoice.
     if (campaign.claim_invoice_realization_id) {
       return {
-        error:
-          "Nominal klaim ini adalah Nilai Invoice dari Pusat — tidak dapat diubah dari sini",
+        error: "Nominal klaim ini adalah Nilai Invoice — ubah lewat Ubah Invoice",
       };
     }
 
@@ -542,98 +395,6 @@ export async function updateClaimAmountAction(
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }
-}
-
-async function notifySpecialUploadersClaimSubmitted(opts: {
-  campaignId: string;
-  campaignName: string;
-  claimAmount: number;
-  submittedAt: string;
-  submitterId: string;
-}) {
-  if (process.env.CLAIM_UPLOADER_EMAIL_ENABLED !== "true") return;
-
-  const adminClient = createAdminClient();
-  const awaited = await fetchSpecialUploadersAwaitedOnSubmit(adminClient, opts.campaignId);
-  // Pengunggah khusus yang mengajukan klaimnya sendiri tidak perlu diberi tahu.
-  awaited.delete(opts.submitterId);
-  if (awaited.size === 0) return;
-
-  const ids = [...awaited.keys()];
-  const [{ data: profiles }, { data: submitter }, { data: authData }] = await Promise.all([
-    adminClient.from("users").select("id, full_name").in("id", ids),
-    adminClient.from("users").select("full_name").eq("id", opts.submitterId).maybeSingle(),
-    adminClient.auth.admin.listUsers({ perPage: 1000 }),
-  ]);
-  const nameById = new Map((profiles ?? []).map((p) => [p.id, p.full_name]));
-
-  const to = (authData?.users ?? [])
-    .filter((u) => awaited.has(u.id) && u.email)
-    .map((u) => ({
-      email: u.email!,
-      name: nameById.get(u.id) ?? u.email!,
-      documentNames: awaited.get(u.id)!,
-    }));
-  if (to.length === 0) return;
-
-  await sendSpecialUploaderClaimSubmittedEmail({
-    to,
-    campaignId: opts.campaignId,
-    campaignName: opts.campaignName,
-    claimAmount: opts.claimAmount,
-    submittedAt: opts.submittedAt,
-    submitterName: submitter?.full_name ?? null,
-  });
-}
-
-async function notifyClaimSubmitted(opts: {
-  campaignId: string;
-  campaignName: string;
-  claimAmount: number;
-  /** Pembuat SKP (atau pembuat SKP induk untuk klaim turunan); null = hanya Finance. */
-  creatorId: string | null;
-  submittedAt: string;
-}) {
-  const adminClient = createAdminClient();
-
-  const [{ data: financeUsers }, { data: creatorProfile }] = await Promise.all([
-    adminClient
-      .from("users")
-      .select("id, full_name")
-      .eq("role", "finance")
-      .eq("is_active", true),
-    opts.creatorId
-      ? adminClient.from("users").select("id, full_name").eq("id", opts.creatorId).single()
-      : Promise.resolve({ data: null as { id: string; full_name: string } | null }),
-  ]);
-
-  const nameById = new Map<string, string>();
-  const recipientIds = new Set<string>();
-  for (const u of financeUsers ?? []) {
-    recipientIds.add(u.id);
-    nameById.set(u.id, u.full_name);
-  }
-  if (creatorProfile) {
-    recipientIds.add(creatorProfile.id);
-    nameById.set(creatorProfile.id, creatorProfile.full_name);
-  }
-
-  if (recipientIds.size === 0) return;
-
-  const { data: authData } = await adminClient.auth.admin.listUsers({ perPage: 1000 });
-  const recipients = (authData?.users ?? [])
-    .filter((u) => recipientIds.has(u.id) && u.email)
-    .map((u) => ({ email: u.email!, name: nameById.get(u.id) ?? u.email! }));
-
-  if (recipients.length === 0) return;
-
-  await sendClaimSubmittedEmail({
-    to: recipients,
-    campaignId: opts.campaignId,
-    campaignName: opts.campaignName,
-    claimAmount: opts.claimAmount,
-    submittedAt: opts.submittedAt,
-  });
 }
 
 // ============================================================

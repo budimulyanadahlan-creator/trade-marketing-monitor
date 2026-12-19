@@ -4,6 +4,7 @@ import {
   cancelClaimPusatRouteError,
   claimFlowRoute,
   claimInvoiceError,
+  claimInvoiceOwner,
   forwardToFinanceError,
   isPusatDocumentTypeName,
   isPusatRouteClaim,
@@ -15,6 +16,7 @@ import {
   pusatWorklistPriority,
   returnToCabangError,
   sendToPusatError,
+  submitClaimDirectError,
   updateClaimInvoiceError,
   withdrawFromPusatError,
 } from "./claim-flow-route";
@@ -559,7 +561,11 @@ describe("updateClaimInvoiceError", () => {
   const saved = { number: "INV-1", amount: 1_000_000, date: "2026-12-10" };
   const ok = {
     actor: { id: "meriana", role: "distributor" },
-    campaign: { status: "claim_submitted", pre_pusat_status: "approved" },
+    campaign: {
+      status: "claim_submitted",
+      pre_pusat_status: "approved" as string | null,
+      claim_submitted_by: "handoko" as string | null,
+    },
     officerIds: ["meriana"],
     hasInvoice: true,
     amountItemStatus: "revision_requested",
@@ -578,7 +584,7 @@ describe("updateClaimInvoiceError", () => {
     ).toBeNull();
   });
 
-  it("cabang, akun Pusat lain, dan Finance ditolak", () => {
+  it("klaim jalur Pusat: cabang pengirim, akun Pusat lain, dan Finance ditolak", () => {
     for (const actor of [
       { id: "handoko", role: "distributor" },
       { id: "pusat-lain", role: "distributor" },
@@ -591,19 +597,80 @@ describe("updateClaimInvoiceError", () => {
   it("hanya saat Klaim Diajukan", () => {
     for (const status of ["pusat_review", "claim_verified", "paid", "approved"]) {
       expect(
-        updateClaimInvoiceError({ ...ok, campaign: { status, pre_pusat_status: "approved" } })
+        updateClaimInvoiceError({ ...ok, campaign: { ...ok.campaign, status } })
       ).toBe(m.invoiceEditStatusClosed);
     }
   });
 
-  it("klaim lama / jalur langsung (tanpa tanda jalur Pusat atau tanpa invoice) ditolak", () => {
-    expect(
-      updateClaimInvoiceError({
-        ...ok,
-        campaign: { status: "claim_submitted", pre_pusat_status: null },
-      })
-    ).toBe(m.invoiceEditNotPusatRoute);
-    expect(updateClaimInvoiceError({ ...ok, hasInvoice: false })).toBe(m.invoiceEditNotPusatRoute);
+  it("klaim tanpa invoice (nominal ketikan cabang) ditolak", () => {
+    expect(updateClaimInvoiceError({ ...ok, hasInvoice: false })).toBe(m.invoiceEditNoInvoice);
+  });
+
+  describe("jalur tanpa Pusat (Fase 7)", () => {
+    const direct = {
+      ...ok,
+      actor: { id: "handoko", role: "distributor" },
+      campaign: { ...ok.campaign, pre_pusat_status: null },
+      officerIds: [] as string[],
+      accessError: null as string | null,
+    };
+
+    it("pemegang klaim memperbaiki invoicenya sendiri", () => {
+      expect(updateClaimInvoiceError(direct)).toBeNull();
+    });
+
+    it("rekan seregion yang bukan pemegang, akun Pusat, dan Finance ditolak", () => {
+      for (const actor of [
+        { id: "rekan", role: "distributor" },
+        { id: "meriana", role: "distributor" },
+        { id: "rara", role: "finance" },
+      ]) {
+        expect(updateClaimInvoiceError({ ...direct, actor })).toBe(m.invoiceEditNotHolder);
+      }
+    });
+
+    it("pemegang klaim yang tidak lagi boleh bertindak atas SKP itu ditolak", () => {
+      expect(updateClaimInvoiceError({ ...direct, accessError: "Bukan region Anda" })).toBe(
+        "Bukan region Anda"
+      );
+    });
+
+    it("admin boleh, juga tanpa pemegang klaim tercatat", () => {
+      expect(
+        updateClaimInvoiceError({
+          ...direct,
+          actor: { id: "adm", role: "superadmin" },
+          campaign: { ...direct.campaign, claim_submitted_by: null },
+          accessError: "apa pun",
+        })
+      ).toBeNull();
+    });
+
+    it("syarat revisi, isian, dan invoice tak berubah tetap berlaku", () => {
+      expect(updateClaimInvoiceError({ ...direct, amountItemStatus: "pending" })).toBe(
+        m.invoiceEditNotRevision
+      );
+      expect(updateClaimInvoiceError({ ...direct, invoice: { ...saved, amount: 0 } })).toBe(
+        m.invoiceAmountInvalid
+      );
+      expect(updateClaimInvoiceError({ ...direct, invoice: saved })).toBe(m.invoiceUnchanged);
+    });
+
+    it("klaim jalur Pusat yang petugasnya sudah dicabut → pemegang klaim yang memperbaiki", () => {
+      const orphaned = { ...direct, campaign: { ...direct.campaign, pre_pusat_status: "approved" } };
+      expect(updateClaimInvoiceError(orphaned)).toBeNull();
+      expect(
+        updateClaimInvoiceError({ ...orphaned, actor: { id: "meriana", role: "distributor" } })
+      ).toBe(m.invoiceEditNotHolder);
+    });
+
+    it("klaim jalur langsung di perusahaan yang kini punya petugas Pusat tetap milik pemegang klaim", () => {
+      const later = { ...direct, officerIds: ["meriana"] };
+      expect(updateClaimInvoiceError(later)).toBeNull();
+      expect(
+        updateClaimInvoiceError({ ...later, actor: { id: "meriana", role: "distributor" } })
+      ).toBe(m.invoiceEditNotHolder);
+    });
   });
 
   it("hanya selama item Nilai Invoice berstatus Revisi Diminta", () => {
@@ -634,5 +701,106 @@ describe("updateClaimInvoiceError", () => {
 
   it("baris invoice tersimpan sudah dihapus → isian apa pun yang sah diterima", () => {
     expect(updateClaimInvoiceError({ ...ok, savedInvoice: null, invoice: saved })).toBeNull();
+  });
+});
+
+describe("claimInvoiceOwner", () => {
+  it("petugas Pusat hanya bila klaim lewat Pusat dan petugasnya masih ada", () => {
+    expect(claimInvoiceOwner({ pre_pusat_status: "approved" }, ["meriana"])).toBe("pusat");
+    expect(claimInvoiceOwner({ pre_pusat_status: "approved" }, [])).toBe("holder");
+    expect(claimInvoiceOwner({ pre_pusat_status: null }, ["meriana"])).toBe("holder");
+    expect(claimInvoiceOwner({}, [])).toBe("holder");
+  });
+});
+
+describe("submitClaimDirectError", () => {
+  const m = CLAIM_FLOW_MESSAGES;
+  const today = "2026-12-19";
+  const ok = {
+    actor: { id: "salma", role: "distributor" },
+    campaign: { status: "approved", is_national: false },
+    officerIds: [] as string[],
+    accessError: null as string | null,
+    invoice: { number: "INV-9", amount: 2_500_000, date: "2026-12-18" },
+    today,
+  };
+
+  it("jalur tanpa Pusat dipilih saat tidak ada petugas Pusat efektif — termasuk bila ia dinonaktifkan", () => {
+    expect(claimFlowRoute(pusatOfficerIds({ distributor_id: EDM }, []))).toBe("direct");
+    const nonaktif = pusatOfficerIds({ distributor_id: EDM }, [{ ...meriana, is_active: false }]);
+    expect(claimFlowRoute(nonaktif)).toBe("direct");
+    expect(submitClaimDirectError({ ...ok, officerIds: nonaktif })).toBeNull();
+  });
+
+  it("cabang boleh mengajukan dari Disetujui, Berjalan, atau Dibayar", () => {
+    for (const status of ["approved", "ongoing", "paid"]) {
+      expect(submitClaimDirectError({ ...ok, campaign: { status } })).toBeNull();
+    }
+  });
+
+  it("admin boleh walau tidak punya akses distributor", () => {
+    expect(
+      submitClaimDirectError({
+        ...ok,
+        actor: { id: "adm", role: "admin" },
+        accessError: "bukan perusahaan Anda",
+      })
+    ).toBeNull();
+  });
+
+  it("perusahaan yang punya petugas Pusat ditolak — jalurnya Kirim ke Pusat", () => {
+    expect(submitClaimDirectError({ ...ok, officerIds: ["meriana"] })).toBe(m.submitHasPusatStage);
+    expect(
+      submitClaimDirectError({
+        ...ok,
+        actor: { id: "adm", role: "admin" },
+        officerIds: ["meriana"],
+      })
+    ).toBe(m.submitHasPusatStage);
+  });
+
+  it("Finance dan peran internal lain ditolak", () => {
+    for (const role of ["finance", "user", "manager"]) {
+      expect(submitClaimDirectError({ ...ok, actor: { id: "x", role } })).toBe(
+        m.submitNotAllowedRole
+      );
+    }
+  });
+
+  it("SKP induk nasional ditolak, juga untuk admin", () => {
+    expect(
+      submitClaimDirectError({
+        ...ok,
+        actor: { id: "adm", role: "admin" },
+        campaign: { status: "approved", is_national: true },
+      })
+    ).toBe(m.submitNationalParent);
+  });
+
+  it("distributor yang tidak boleh bertindak mendapat pesan aksesnya", () => {
+    expect(submitClaimDirectError({ ...ok, accessError: "Bukan region Anda" })).toBe(
+      "Bukan region Anda"
+    );
+  });
+
+  it("status lain ditolak", () => {
+    for (const status of ["draft", "pusat_review", "claim_submitted", "claim_verified", "completed"]) {
+      expect(submitClaimDirectError({ ...ok, campaign: { status } })).toBe(m.submitStatusClosed);
+    }
+  });
+
+  it("ditolak tanpa isian invoice lengkap", () => {
+    expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, number: "  " } })).toBe(
+      m.invoiceNumberRequired
+    );
+    expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, amount: 0 } })).toBe(
+      m.invoiceAmountInvalid
+    );
+    expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, date: "" } })).toBe(
+      m.invoiceDateRequired
+    );
+    expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, date: "2026-12-20" } })).toBe(
+      m.invoiceDateFuture
+    );
   });
 });

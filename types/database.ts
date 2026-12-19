@@ -1787,6 +1787,16 @@ export type Database = {
         };
         Returns: undefined;
       };
+      submit_claim_direct: {
+        Args: {
+          p_campaign_id: string;
+          p_actor_id: string;
+          p_invoice_number: string;
+          p_invoice_amount: number;
+          p_invoice_date: string;
+        };
+        Returns: undefined;
+      };
       cancel_national_child_claim: {
         Args: { p_child_id: string; p_actor_id: string };
         Returns: undefined;

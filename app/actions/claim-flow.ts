@@ -15,6 +15,7 @@ import {
   pullBackToPusatError,
   returnToCabangError,
   sendToPusatError,
+  submitClaimDirectError,
   todayInJakarta,
   updateClaimInvoiceError,
   withdrawFromPusatError,
@@ -32,6 +33,7 @@ import {
   buildClaimPulledBackToPusatNotification,
   buildClaimReturnedToCabangNotification,
   buildClaimSentToPusatNotification,
+  buildClaimSubmittedNotification,
   buildClaimWithdrawnFromPusatNotification,
   insertNotifications,
 } from "@/lib/notifications";
@@ -41,7 +43,7 @@ import type { DistributorScope } from "@/types/database";
  * Aksi alur klaim via Pusat (plans/plan-alur-klaim-via-pusat.md).
  *
  * Aturannya di lib/claim-flow-route.ts; perpindahan statusnya dijalankan
- * fungsi database berhak layanan (migrasi 089–093) yang memeriksa ulang
+ * fungsi database berhak layanan (migrasi 089–094) yang memeriksa ulang
  * aturan yang sama — distributor tidak punya policy UPDATE untuk perpindahan ini.
  */
 
@@ -325,21 +327,28 @@ async function notifyForwardedToFinance(
     actorId: string;
     forwarderName: string | null;
     invoice: { number: string; amount: number; date: string };
+    /** true = Submit Klaim langsung dari cabang (jalur tanpa Pusat, Fase 7). */
+    direct?: boolean;
   }
 ) {
   const { campaign, invoice } = opts;
+  const content = {
+    skpNumber: campaign.skp_number,
+    campaignName: campaign.name,
+    invoiceNumber: invoice.number,
+    invoiceAmount: invoice.amount,
+  };
   const recipientIds = (await fetchActiveFinanceIds(admin)).filter((id) => id !== opts.actorId);
   if (recipientIds.length === 0) return;
 
   try {
     await insertNotifications(admin, {
-      ...buildClaimForwardedToFinanceNotification({
-        skpNumber: campaign.skp_number,
-        campaignName: campaign.name,
-        forwarderName: opts.forwarderName,
-        invoiceNumber: invoice.number,
-        invoiceAmount: invoice.amount,
-      }),
+      ...(opts.direct
+        ? buildClaimSubmittedNotification({ ...content, submitterName: opts.forwarderName })
+        : buildClaimForwardedToFinanceNotification({
+            ...content,
+            forwarderName: opts.forwarderName,
+          })),
       recipientIds,
       campaignId: campaign.id,
       actorId: opts.actorId,
@@ -369,7 +378,123 @@ async function notifyForwardedToFinance(
     invoiceAmount: invoice.amount,
     invoiceDate: invoice.date,
     missingDocumentNames,
+    direct: opts.direct,
   });
+}
+
+// ============================================================
+// SUBMIT KLAIM tanpa tahap Pusat (Fase 7) — Disetujui / Berjalan / Dibayar →
+// Klaim Diajukan
+// ============================================================
+
+/**
+ * Di perusahaan tanpa petugas Pusat efektif, cabang (atau admin) mengajukan
+ * klaim langsung ke Finance dengan No. / Nilai / Tanggal Invoice — tanpa
+ * menunggu realisasi Finance. Fungsi database submit_claim_direct (migrasi 094)
+ * menyimpan invoice sebagai baris realisasi, mengisi claim_amount, memindah
+ * status, membuat item verifikasi, dan mencatat riwayat dalam satu transaksi.
+ * Dokumen yang kurang tidak memblokir; peringatannya ditampilkan di dialog.
+ */
+export async function submitClaimDirectAction(
+  campaignId: string,
+  input: ForwardToFinanceInput
+): Promise<ActionResult> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) return { error: "Unauthorized" };
+
+    const { data: profile } = await supabase
+      .from("users")
+      .select("role, is_active, full_name, distributor_id, distributor_scope, region_id")
+      .eq("id", user.id)
+      .single();
+    if (!profile?.is_active) return { error: "Akun tidak aktif" };
+
+    // RLS membatasi ke SKP yang boleh dilihat akun ini.
+    const { data: campaignRaw } = await supabase
+      .from("campaigns")
+      .select(
+        "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+      )
+      .eq("id", campaignId)
+      .single();
+    if (!campaignRaw) return { error: "SKP tidak ditemukan" };
+    const campaign = campaignRaw as unknown as CampaignForSend;
+    const distributorParentId = campaign.distributor?.parent_distributor_id ?? null;
+
+    const accessError = distributorClaimActionError(
+      {
+        id: user.id,
+        role: profile.role,
+        distributor_id: profile.distributor_id ?? null,
+        distributor_scope: (profile.distributor_scope ?? null) as DistributorScope | null,
+        region_id: profile.region_id ?? null,
+      },
+      {
+        distributor_id: campaign.distributor_id ?? null,
+        region_id: campaign.region_id ?? null,
+        distributor_parent_id: distributorParentId,
+        is_national: campaign.is_national,
+        parent_campaign_id: campaign.parent_campaign_id ?? null,
+        claim_owner_id: campaign.claim_owner_id ?? null,
+        status: campaign.status,
+      }
+    );
+
+    const invoice = {
+      number: typeof input?.invoiceNumber === "string" ? input.invoiceNumber.trim() : "",
+      amount: Number(input?.invoiceAmount),
+      date: typeof input?.invoiceDate === "string" ? input.invoiceDate : "",
+    };
+
+    const admin = createAdminClient();
+    const officerIds = await fetchPusatOfficerIds(admin, {
+      distributor_id: campaign.distributor_id ?? null,
+      distributor_parent_id: distributorParentId,
+    });
+
+    const error = submitClaimDirectError({
+      actor: { id: user.id, role: profile.role },
+      campaign: { status: campaign.status, is_national: campaign.is_national },
+      officerIds,
+      accessError,
+      invoice,
+      today: todayInJakarta(),
+    });
+    if (error) return { error };
+
+    const { error: rpcError } = await admin.rpc("submit_claim_direct", {
+      p_campaign_id: campaignId,
+      p_actor_id: user.id,
+      p_invoice_number: invoice.number,
+      p_invoice_amount: invoice.amount,
+      p_invoice_date: invoice.date,
+    });
+    if (rpcError) return { error: rpcError.message };
+
+    revalidatePath(`/campaigns/${campaignId}`);
+    revalidatePath("/campaigns");
+
+    // Best-effort: klaim sudah diajukan; gagal memberi tahu tidak membatalkannya.
+    try {
+      await notifyForwardedToFinance(admin, {
+        campaign,
+        actorId: user.id,
+        forwarderName: profile.full_name ?? null,
+        invoice: { number: invoice.number, amount: invoice.amount, date: invoice.date },
+        direct: true,
+      });
+    } catch (notifyErr) {
+      console.error("[submitClaimDirectAction] Notification error:", notifyErr);
+    }
+
+    return { success: true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
 }
 
 // ============================================================
@@ -770,9 +895,11 @@ async function notifyPulledBackToPusat(
 // ============================================================
 
 /**
- * Petugas Pusat efektif (atau admin) memperbaiki No. / Nilai / Tanggal Invoice
- * saat Finance meminta revisi atas item Nilai Invoice. Fungsi database
- * update_claim_invoice (migrasi 093) memperbarui baris realisasi siklus itu
+ * Pemilik invoice (atau admin) memperbaiki No. / Nilai / Tanggal Invoice saat
+ * Finance meminta revisi atas item Nilai Invoice: petugas Pusat efektif pada
+ * klaim jalur Pusat, pemegang klaim pada klaim tanpa tahap Pusat (Fase 7).
+ * Fungsi database update_claim_invoice (migrasi 093, 094) memperbarui baris
+ * realisasi siklus itu
  * dan claim_amount, mengembalikan item Nilai Invoice ke menunggu, dan mencatat
  * riwayat invoice_updated dalam satu transaksi. Status klaim tidak berubah,
  * jadi Finance langsung melihat angka barunya.
@@ -790,7 +917,7 @@ export async function updateClaimInvoiceAction(
 
     const { data: profile } = await supabase
       .from("users")
-      .select("role, is_active, full_name")
+      .select("role, is_active, full_name, distributor_id, distributor_scope, region_id")
       .eq("id", user.id)
       .single();
     if (!profile?.is_active) return { error: "Akun tidak aktif" };
@@ -806,6 +933,26 @@ export async function updateClaimInvoiceAction(
       claim_invoice_realization_id?: string | null;
     };
     const realizationId = campaign.claim_invoice_realization_id ?? null;
+
+    // Hanya dipakai bila pemilik invoicenya pemegang klaim (tanpa tahap Pusat).
+    const accessError = distributorClaimActionError(
+      {
+        id: user.id,
+        role: profile.role,
+        distributor_id: profile.distributor_id ?? null,
+        distributor_scope: (profile.distributor_scope ?? null) as DistributorScope | null,
+        region_id: profile.region_id ?? null,
+      },
+      {
+        distributor_id: campaign.distributor_id ?? null,
+        region_id: campaign.region_id ?? null,
+        distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+        is_national: campaign.is_national,
+        parent_campaign_id: campaign.parent_campaign_id ?? null,
+        claim_owner_id: campaign.claim_owner_id ?? null,
+        status: campaign.status,
+      }
+    );
 
     const invoice = {
       number: typeof input?.invoiceNumber === "string" ? input.invoiceNumber.trim() : "",
@@ -843,8 +990,10 @@ export async function updateClaimInvoiceAction(
       campaign: {
         status: campaign.status,
         pre_pusat_status: campaign.pre_pusat_status ?? null,
+        claim_submitted_by: campaign.claim_submitted_by ?? null,
       },
       officerIds,
+      accessError,
       hasInvoice: !!realizationId,
       amountItemStatus: itemResult.data?.status ?? null,
       savedInvoice: saved
