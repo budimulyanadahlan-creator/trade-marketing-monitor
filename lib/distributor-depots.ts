@@ -90,7 +90,73 @@ export function attachedDepotsFromRows(rows: CampaignDepotJoin[]): DepotListRow[
   return rows.flatMap((r) => (r.depot ? [r.depot] : []));
 }
 
+/** Nama depo urut nama, dipisah koma; kosong bila SKP tidak memilih depo. */
+export function joinDepotNames(names: string[]): string {
+  return [...names].sort(compareNames).join(", ");
+}
+
 /** Teks baris Depo di detail SKP; tanpa depo = berlaku untuk semua depo. */
 export function campaignDepotLabel(names: string[]): string {
-  return names.length > 0 ? [...names].sort(compareNames).join(", ") : "Semua depo";
+  return joinDepotNames(names) || "Semua depo";
+}
+
+/** Kolom untuk membaca depo banyak SKP sekaligus (daftar SKP). */
+export const CAMPAIGN_LIST_DEPOTS_SELECT =
+  "campaign_id, depot:distributor_depots(id, name)";
+export type CampaignListDepot = Pick<DistributorDepotRow, "id" | "name">;
+export type DepotsByCampaign = Record<string, CampaignListDepot[]>;
+
+export function depotsByCampaign(
+  rows: { campaign_id: string; depot: CampaignListDepot | null }[]
+): DepotsByCampaign {
+  const out: DepotsByCampaign = {};
+  for (const { campaign_id, depot } of rows) {
+    if (depot) (out[campaign_id] ??= []).push(depot);
+  }
+  return out;
+}
+
+/**
+ * Pilihan filter Depo: hanya depo yang dipakai SKP di daftar yang dimuat.
+ * Distributor dan region depo selalu sama dengan SKP-nya (migrasi 099), jadi
+ * labelnya diambil dari SKP. Region ditulis hanya untuk membedakan depo senama
+ * milik distributor yang sama.
+ */
+export function campaignDepotFilterOptions(
+  campaigns: {
+    id: string;
+    distributor: { name: string } | null;
+    region: { name: string } | null;
+  }[],
+  byCampaign: DepotsByCampaign
+): { id: string; label: string }[] {
+  const options = new Map<string, { label: string; region: string }>();
+  for (const c of campaigns) {
+    for (const d of byCampaign[c.id] ?? []) {
+      options.set(d.id, {
+        label: `${d.name} — ${c.distributor?.name ?? "—"}`,
+        region: c.region?.name ?? "—",
+      });
+    }
+  }
+  const labelCounts = new Map<string, number>();
+  for (const { label } of options.values()) {
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  }
+  return [...options]
+    .map(([id, { label, region }]) => ({
+      id,
+      label: labelCounts.get(label)! > 1 ? `${label} (${region})` : label,
+    }))
+    .sort((a, b) => compareNames(a.label, b.label));
+}
+
+/** SKP yang memuat depo itu; SKP tanpa depo tidak ikut. Kosong = tanpa filter. */
+export function filterCampaignsByDepot<T extends { id: string }>(
+  campaigns: T[],
+  byCampaign: DepotsByCampaign,
+  depotId: string
+): T[] {
+  if (!depotId) return campaigns;
+  return campaigns.filter((c) => byCampaign[c.id]?.some((d) => d.id === depotId));
 }

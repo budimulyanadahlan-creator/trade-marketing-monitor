@@ -5,6 +5,7 @@ import { DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES } from "@/lib/campaign-status";
 import { computeChecklistReadinessByCampaignId } from "@/lib/claim-checklist-status";
 import { computeClaimVerificationProgressByCampaignId } from "@/lib/claim-verification-progress";
 import { distributorCampaignAccess } from "@/lib/distributor-campaign-guard";
+import { CAMPAIGN_LIST_DEPOTS_SELECT, depotsByCampaign } from "@/lib/distributor-depots";
 import { isCampaignWithoutDistributor } from "@/lib/campaign-distributor-required";
 import {
   computeSpecialUploaderWorklist,
@@ -75,6 +76,16 @@ export default async function CampaignsPage({
       .select("id, promotion_category_id, fiscal_year, quarter, total_amount")
       .order("fiscal_year", { ascending: false }),
   ]);
+
+  // Depo per SKP untuk daftar: RLS mengikuti hak baca SKP (migrasi 099).
+  const campaignDepotsPromise = fetchAllRows(
+    supabase
+      .from("campaign_depots")
+      .select(CAMPAIGN_LIST_DEPOTS_SELECT)
+      .order("campaign_id")
+      .order("depot_id"),
+    { tieBreaker: null }
+  );
 
   const {
     data: { user },
@@ -489,6 +500,13 @@ export default async function CampaignsPage({
     { data: masterBudgets },
   ] = await masterDataPromise;
 
+  // Gagal baca: depo dan filternya tidak tampil, daripada hasil filter yang
+  // diam-diam tidak lengkap.
+  const { data: campaignDepots, error: campaignDepotsError } = await campaignDepotsPromise;
+  if (campaignDepotsError) {
+    console.error("Gagal memuat depo daftar SKP:", campaignDepotsError.message);
+  }
+
   return (
     <CampaignsClient
       campaigns={displayedCampaigns}
@@ -514,6 +532,7 @@ export default async function CampaignsPage({
       vendors={vendors ?? []}
       distributors={distributors ?? []}
       depots={depots}
+      depotsByCampaignId={campaignDepotsError ? {} : depotsByCampaign(campaignDepots)}
       masterBudgets={masterBudgets ?? []}
       lockedRegionId={lockedRegionId}
       receiptedCampaignIds={receiptedCampaignIds}

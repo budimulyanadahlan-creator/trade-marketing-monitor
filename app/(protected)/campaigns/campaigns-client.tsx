@@ -24,7 +24,13 @@ import { canEditCampaignDraft, type DraftEditActor } from "@/lib/campaign-edit-a
 import { Plus, ExternalLink, Pencil, CheckSquare, Download, Trash2, CheckCircle2, AlertTriangle, X, Globe, FileClock } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
-import type { DepotListRow } from "@/lib/distributor-depots";
+import {
+  campaignDepotFilterOptions,
+  filterCampaignsByDepot,
+  joinDepotNames,
+  type DepotListRow,
+  type DepotsByCampaign,
+} from "@/lib/distributor-depots";
 import { filterBySearch } from "@/lib/search";
 import { getStatusConfig, statusConfig } from "@/lib/campaign-status";
 import { Select } from "@/components/ui/select";
@@ -62,6 +68,8 @@ interface Props {
   distributors: { id: string; name: string }[];
   /** Depo aktif untuk isian Depo di form SKP baru. */
   depots: DepotListRow[];
+  /** Depo yang dipilih tiap SKP; SKP tanpa depo tidak punya entri. */
+  depotsByCampaignId?: DepotsByCampaign;
   masterBudgets: { id: string; promotion_category_id: string; fiscal_year: number; quarter: number; total_amount: number }[];
   lockedRegionId?: string | null;
   /** Admin only: daftar sedang difilter `?distributor=none` (SKP tanpa distributor). */
@@ -119,6 +127,7 @@ export function CampaignsClient({
   vendors,
   distributors,
   depots,
+  depotsByCampaignId = {},
   masterBudgets,
   lockedRegionId,
   noDistributorOnly = false,
@@ -142,6 +151,7 @@ export function CampaignsClient({
   const [onlyChecklistReady, setOnlyChecklistReady] = useState(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<CampaignStatus | "">("");
+  const [depotFilter, setDepotFilter] = useState("");
 
   const [checklistCampaign, setChecklistCampaign] = useState<CampaignWithJoins | null>(null);
   const [checklistNotes, setChecklistNotes] = useState("");
@@ -191,10 +201,19 @@ export function CampaignsClient({
     canSeeChecklistReadiness && onlyChecklistReady
       ? campaigns.filter((c) => c.status === "approved" && isChecklistReady(c.id))
       : campaigns;
+  // Filter Depo: pilihan dari seluruh daftar yang dimuat. Pilihan yang tidak
+  // ada lagi (daftar berganti) diabaikan supaya tidak menyaring diam-diam.
+  const depotOptions = campaignDepotFilterOptions(campaigns, depotsByCampaignId);
+  const activeDepotId = depotOptions.some((o) => o.id === depotFilter) ? depotFilter : "";
+  const depotFilteredCampaigns = filterCampaignsByDepot(
+    checklistFilteredCampaigns,
+    depotsByCampaignId,
+    activeDepotId
+  );
   // Filter status (masukan tim Sales): pilihan hanya status yang ada di
   // daftar, berurutan sesuai alur status, dengan jumlah SKP-nya.
   const statusCounts = new Map<CampaignStatus, number>();
-  for (const c of checklistFilteredCampaigns) {
+  for (const c of depotFilteredCampaigns) {
     const s = c.status as CampaignStatus;
     statusCounts.set(s, (statusCounts.get(s) ?? 0) + 1);
   }
@@ -202,8 +221,8 @@ export function CampaignsClient({
     statusCounts.has(s)
   );
   const statusFilteredCampaigns = statusFilter
-    ? checklistFilteredCampaigns.filter((c) => c.status === statusFilter)
-    : checklistFilteredCampaigns;
+    ? depotFilteredCampaigns.filter((c) => c.status === statusFilter)
+    : depotFilteredCampaigns;
   const visibleCampaigns = filterBySearch(statusFilteredCampaigns, query, (c) => [
     c.skp_number,
     c.name,
@@ -313,6 +332,21 @@ export function CampaignsClient({
               </option>
             ))}
           </Select>
+          {depotOptions.length > 0 && (
+            <Select
+              value={activeDepotId}
+              onChange={(e) => setDepotFilter(e.target.value)}
+              className="w-52"
+              aria-label="Filter depo"
+            >
+              <option value="">Tanpa filter depo</option>
+              {depotOptions.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </Select>
+          )}
           {canSeeChecklistReadiness && (
             <label className="flex items-center gap-2 text-sm text-slate-300 cursor-pointer select-none">
               <input
@@ -410,6 +444,12 @@ export function CampaignsClient({
                 });
                 const checklistStatus = checklistStatusByCampaignId[campaign.id];
                 const verificationProgress = claimVerificationProgressByCampaignId[campaign.id];
+                const depotNames = joinDepotNames(
+                  (depotsByCampaignId[campaign.id] ?? []).map((d) => d.name)
+                );
+                const distributorShown =
+                  !!campaign.parent_campaign_id ||
+                  (worklistOnly && !!worklistPriorityByCampaignId[campaign.id]);
                 return (
                   <TableRow key={campaign.id} className="border-white/8">
                     <TableCell className="text-slate-400 text-xs font-mono">
@@ -491,6 +531,16 @@ export function CampaignsClient({
                             .filter(Boolean)
                             .join(" · ")}
                         </p>
+                      )}
+                      {depotNames && (
+                        // Tabel tidak punya kolom distributor: namanya ditulis
+                        // di sini bila belum tampil di baris atas.
+                        <div className="mt-0.5 text-xs font-normal text-slate-500">
+                          {!distributorShown && campaign.distributor && (
+                            <p>{campaign.distributor.name}</p>
+                          )}
+                          <p>{depotNames}</p>
+                        </div>
                       )}
                     </TableCell>
                     <TableCell className="text-slate-400">
@@ -677,6 +727,8 @@ export function CampaignsClient({
                     ? worklistIsPusat
                       ? "Tidak ada klaim yang menunggu Pusat."
                       : "Tidak ada SKP yang menunggu dokumen dari Anda."
+                    : activeDepotId
+                    ? "Tidak ada SKP untuk depo ini dengan filter yang dipilih."
                     : onlyChecklistReady
                     ? "Tidak ada SKP approved dengan checklist yang sudah lengkap."
                     : 'Belum ada SKP. Klik "SKP Baru" untuk memulai.'}

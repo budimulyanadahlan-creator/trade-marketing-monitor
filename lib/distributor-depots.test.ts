@@ -6,6 +6,10 @@ import {
   depotRegionOptions,
   depotsOfDistributor,
   mergeDepotForm,
+  campaignDepotFilterOptions,
+  depotsByCampaign,
+  filterCampaignsByDepot,
+  joinDepotNames,
 } from "./distributor-depots";
 
 const regions = [
@@ -116,5 +120,61 @@ describe("campaignDepotLabel", () => {
   it("nama dipisah koma urut nama, atau Semua depo bila kosong", () => {
     expect(campaignDepotLabel(["Depo Siantar", "depo Medan"])).toBe("depo Medan, Depo Siantar");
     expect(campaignDepotLabel([])).toBe("Semua depo");
+  });
+});
+
+describe("depo di daftar SKP", () => {
+  const medan = { id: "d-medan", name: "Depo Medan" };
+  const siantar = { id: "d-siantar", name: "Depo Siantar" };
+  const medanB = { id: "d-medan-b", name: "Depo Medan" };
+  const skp = (id: string, distributor: string | null, region = "Sumatera") => ({
+    id,
+    distributor: distributor ? { name: distributor } : null,
+    region: { name: region },
+  });
+  const byCampaign = depotsByCampaign([
+    { campaign_id: "multi", depot: siantar },
+    { campaign_id: "multi", depot: medan },
+    { campaign_id: "satu", depot: medan },
+    { campaign_id: "lain", depot: medanB },
+    { campaign_id: "tak-dimuat", depot: { id: "x", name: "Depo X" } },
+    { campaign_id: "rusak", depot: null },
+  ]);
+  const campaigns = [skp("multi", "PT A"), skp("satu", "PT A"), skp("lain", "PT B"), skp("kosong", "PT A")];
+
+  it("mengelompokkan depo per SKP", () => {
+    expect(byCampaign.multi).toEqual([siantar, medan]);
+    expect(byCampaign.kosong).toBeUndefined();
+    expect(byCampaign.rusak).toBeUndefined();
+  });
+
+  it("menggabungkan nama urut nama; kosong tanpa depo", () => {
+    expect(joinDepotNames(["Depo Siantar", "Depo Medan"])).toBe("Depo Medan, Depo Siantar");
+    expect(joinDepotNames([])).toBe("");
+  });
+
+  it("pilihan filter hanya depo dari SKP yang dimuat, tanpa ganda, berlabel distributor", () => {
+    expect(campaignDepotFilterOptions(campaigns, byCampaign)).toEqual([
+      { id: "d-medan", label: "Depo Medan — PT A" },
+      { id: "d-medan-b", label: "Depo Medan — PT B" },
+      { id: "d-siantar", label: "Depo Siantar — PT A" },
+    ]);
+    expect(campaignDepotFilterOptions([skp("kosong", "PT A")], byCampaign)).toEqual([]);
+  });
+
+  it("depo senama di distributor yang sama dibedakan dengan region", () => {
+    const list = [skp("satu", "PT A", "Sumatera"), skp("lain", "PT A", "West Java")];
+    expect(campaignDepotFilterOptions(list, byCampaign).map((o) => o.label)).toEqual([
+      "Depo Medan — PT A (Sumatera)",
+      "Depo Medan — PT A (West Java)",
+    ]);
+  });
+
+  it("filter memuat SKP multi-depo dan membuang SKP tanpa depo", () => {
+    const ids = (depotId: string) =>
+      filterCampaignsByDepot(campaigns, byCampaign, depotId).map((c) => c.id);
+    expect(ids("d-medan")).toEqual(["multi", "satu"]);
+    expect(ids("d-siantar")).toEqual(["multi"]);
+    expect(ids("")).toEqual(["multi", "satu", "lain", "kosong"]);
   });
 });
