@@ -105,6 +105,12 @@ export type DistributorDepotRow = {
   created_at: string;
 };
 
+/** Depo sebuah SKP; SKP tanpa baris = berlaku untuk semua depo. */
+export type CampaignDepotRow = {
+  campaign_id: string;
+  depot_id: string;
+};
+
 export type MasterBudgetRow = {
   id: string;
   promotion_category_id: string;
@@ -975,6 +981,27 @@ export type Database = {
             columns: ["campaign_id"];
             isOneToOne: false;
             referencedRelation: "campaigns";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      campaign_depots: {
+        Row: CampaignDepotRow;
+        Insert: CampaignDepotRow;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "campaign_depots_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "campaigns";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "campaign_depots_depot_id_fkey";
+            columns: ["depot_id"];
+            isOneToOne: false;
+            referencedRelation: "distributor_depots";
             referencedColumns: ["id"];
           }
         ];
@@ -1974,6 +2001,14 @@ export type Database = {
           p_value: number;
         };
         Returns: string;
+      };
+      save_campaign_form: {
+        Args: {
+          p_id: string | null;
+          p_fields: Partial<CampaignRow>;
+          p_depot_ids: string[] | null;
+        };
+        Returns: string | null;
       };
       increment_skp_counter: {
         Args: { p_year: number; p_month: number };

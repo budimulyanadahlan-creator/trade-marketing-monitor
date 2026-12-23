@@ -63,6 +63,22 @@ function setupMocks() {
 }
 
 const uuid = "11111111-1111-4111-8111-111111111111";
+
+type SaveArgs = { p_id: string | null; p_fields: Record<string, unknown>; p_depot_ids: string[] | null };
+
+/** RPC save_campaign_form (migrasi 099): menangkap isian SKP dan depo yang dikirim. */
+function makeSaveRpc(
+  captured: { payload?: unknown; args?: SaveArgs } = {},
+  result: { data: string | null; error: { message: string } | null } = { data: uuid, error: null }
+) {
+  return vi.fn().mockImplementation((fn: string, args: SaveArgs) => {
+    if (fn !== "save_campaign_form") throw new Error(`RPC tak terduga: ${fn}`);
+    captured.payload = args.p_fields;
+    captured.args = args;
+    return Promise.resolve(result);
+  });
+}
+
 // SKP draft milik user-1 (cek akses edit: status, created_by, region_id).
 const ownDraft = { id: uuid, status: "draft", created_by: "user-1", region_id: uuid };
 
@@ -134,17 +150,9 @@ describe("submitCampaignAction — minimum requested_budget", () => {
 describe("submitCampaignAction — Distributor wajib untuk Sales/TM", () => {
   function setupWithDepartment(deptName: string) {
     const captured: { payload?: Record<string, unknown> } = {};
-    const chain = {
-      update: vi.fn().mockImplementation((p: unknown) => {
-        captured.payload = p as Record<string, unknown>;
-        return chain;
-      }),
-      eq: vi.fn().mockImplementation(() => chain),
-      select: vi.fn().mockImplementation(() => chain),
-      maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
-      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
-    };
+    const rpc = makeSaveRpc(captured);
     const mockClient = {
+      rpc,
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }),
       },
@@ -153,32 +161,32 @@ describe("submitCampaignAction — Distributor wajib untuk Sales/TM", () => {
           return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
         if (table === "departments") return makeQueryChain({ name: deptName });
         if (table === "campaign_files") return makeFileCountChain(1);
-        if (table === "campaigns") return chain;
+        if (table === "campaigns") return makeOwnedChain();
         if (table === "approval_history")
           return { insert: vi.fn().mockResolvedValue({ error: null }) };
         return {};
       }),
     };
     (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
-    return { captured, update: chain.update };
+    return { captured, rpc };
   }
 
   it("menolak SKP Trade Marketing tanpa distributor dengan pesan yang menjelaskan alasannya", async () => {
-    const { update } = setupWithDepartment("Trade Marketing");
+    const { rpc } = setupWithDepartment("Trade Marketing");
     const result = await submitCampaignAction(
       baseSubmitData({ distributor_id: null }) as Parameters<typeof submitCampaignAction>[0]
     );
     expect(result.error).toContain("tidak akan terlihat oleh distributor");
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("menolak SKP Sales tanpa distributor", async () => {
-    const { update } = setupWithDepartment("Sales");
+    const { rpc } = setupWithDepartment("Sales");
     const result = await submitCampaignAction(
       baseSubmitData() as Parameters<typeof submitCampaignAction>[0]
     );
     expect(result.error).toContain("Distributor wajib");
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("menerima SKP Sales dengan distributor", async () => {
@@ -200,43 +208,17 @@ describe("submitCampaignAction — Distributor wajib untuk Sales/TM", () => {
   });
 });
 
-function makeInsertChain(captured: { payload?: unknown }) {
-  return {
-    insert: vi.fn().mockImplementation((p: unknown) => {
-      captured.payload = p;
-      return {
-        select: vi.fn().mockReturnThis(),
-        single: vi.fn().mockResolvedValue({ data: { id: uuid }, error: null }),
-      };
-    }),
-  };
-}
-
-function makeUpdateChain(captured: { payload?: unknown }) {
-  const chain = {
-    update: vi.fn().mockImplementation((p: unknown) => {
-      captured.payload = p;
-      return chain;
-    }),
-    eq: vi.fn().mockImplementation(() => chain),
-    select: vi.fn().mockImplementation(() => chain),
-    maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
-    then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
-  };
-  return chain;
-}
-
 describe("distributor_id disimpan mengikuti pola vendor_id", () => {
   it("saveDraftCampaignAction menyertakan distributor_id di payload insert", async () => {
     const captured: { payload?: Record<string, unknown> } = {};
     const mockClient = {
+      rpc: makeSaveRpc(captured),
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }),
       },
       from: vi.fn().mockImplementation((table: string) => {
         if (table === "users")
           return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
-        if (table === "campaigns") return makeInsertChain(captured);
         return {};
       }),
     };
@@ -257,6 +239,7 @@ describe("distributor_id disimpan mengikuti pola vendor_id", () => {
   it("submitCampaignAction menyertakan distributor_id di payload update", async () => {
     const captured: { payload?: Record<string, unknown> } = {};
     const mockClient = {
+      rpc: makeSaveRpc(captured),
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }),
       },
@@ -265,7 +248,7 @@ describe("distributor_id disimpan mengikuti pola vendor_id", () => {
           return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
         if (table === "departments") return makeQueryChain({ name: "Marketing" });
         if (table === "campaign_files") return makeFileCountChain(1);
-        if (table === "campaigns") return makeUpdateChain(captured);
+        if (table === "campaigns") return makeOwnedChain();
         if (table === "approval_history")
           return { insert: vi.fn().mockResolvedValue({ error: null }) };
         return {};
@@ -284,13 +267,13 @@ describe("distributor_id disimpan mengikuti pola vendor_id", () => {
   it("distributor_id boleh kosong: tersimpan sebagai null", async () => {
     const captured: { payload?: Record<string, unknown> } = {};
     const mockClient = {
+      rpc: makeSaveRpc(captured),
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }),
       },
       from: vi.fn().mockImplementation((table: string) => {
         if (table === "users")
           return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
-        if (table === "campaigns") return makeInsertChain(captured);
         return {};
       }),
     };
@@ -434,24 +417,9 @@ describe("form SKP — penanda Berlaku Nasional", () => {
     regionName = "National",
   }: { role?: string; deptName?: string; regionName?: string } = {}) {
     const captured: { payload?: Record<string, unknown> } = {};
-    const campaigns = {
-      insert: vi.fn().mockImplementation((p: unknown) => {
-        captured.payload = p as Record<string, unknown>;
-        return {
-          select: vi.fn().mockReturnThis(),
-          single: vi.fn().mockResolvedValue({ data: { id: uuid }, error: null }),
-        };
-      }),
-      update: vi.fn().mockImplementation((p: unknown) => {
-        captured.payload = p as Record<string, unknown>;
-        return campaigns;
-      }),
-      eq: vi.fn().mockImplementation(() => campaigns),
-      select: vi.fn().mockImplementation(() => campaigns),
-      maybeSingle: vi.fn().mockResolvedValue({ data: ownDraft }),
-      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
-    };
+    const rpc = makeSaveRpc(captured);
     const mockClient = {
+      rpc,
       auth: {
         getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }),
       },
@@ -461,14 +429,14 @@ describe("form SKP — penanda Berlaku Nasional", () => {
         if (table === "departments") return makeQueryChain({ name: deptName });
         if (table === "regions") return makeQueryChain({ name: regionName });
         if (table === "campaign_files") return makeFileCountChain(1);
-        if (table === "campaigns") return campaigns;
+        if (table === "campaigns") return makeOwnedChain();
         if (table === "approval_history")
           return { insert: vi.fn().mockResolvedValue({ error: null }) };
         return {};
       }),
     };
     (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
-    return { captured, campaigns };
+    return { captured, rpc };
   }
 
   const draft = { name: "SKP Nasional", department_id: uuid, brand_id: uuid, region_id: uuid };
@@ -491,10 +459,10 @@ describe("form SKP — penanda Berlaku Nasional", () => {
   });
 
   it("draft: role selain admin ditolak mengirim penanda nasional", async () => {
-    const { campaigns } = setupNational({ role: "user" });
+    const { rpc } = setupNational({ role: "user" });
     const result = await saveDraftCampaignAction({ ...draft, is_national: true });
     expect(result.error).toBe("Hanya admin yang dapat mengubah tanda SKP Nasional");
-    expect(campaigns.insert).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("draft: role selain admin tidak pernah menulis kolom nasional", async () => {
@@ -510,13 +478,13 @@ describe("form SKP — penanda Berlaku Nasional", () => {
     expect((await saveDraftCampaignAction({ ...draft, is_national: true })).error).toBe(
       "SKP Nasional harus ber-region National"
     );
-    expect(a.campaigns.insert).not.toHaveBeenCalled();
+    expect(a.rpc).not.toHaveBeenCalled();
 
     const b = setupNational({ deptName: "Marketing" });
     expect((await saveDraftCampaignAction({ ...draft, is_national: true })).error).toContain(
       "Sales / Trade Marketing"
     );
-    expect(b.campaigns.insert).not.toHaveBeenCalled();
+    expect(b.rpc).not.toHaveBeenCalled();
   });
 
   it("draft: admin melepas centang saat edit — tanda dicabut dan batas klaim dikosongkan", async () => {
@@ -548,23 +516,23 @@ describe("form SKP — penanda Berlaku Nasional", () => {
   });
 
   it("ajukan: role selain admin ditolak mengirim penanda nasional", async () => {
-    const { campaigns } = setupNational({ role: "manager", deptName: "Sales" });
+    const { rpc } = setupNational({ role: "manager", deptName: "Sales" });
     const result = await submitCampaignAction(
       baseSubmitData({ is_national: true }) as Parameters<typeof submitCampaignAction>[0]
     );
     expect(result.error).toBe("Hanya admin yang dapat mengubah tanda SKP Nasional");
-    expect(campaigns.update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("ajukan: batas klaim yang bukan tanggal sah ditolak", async () => {
-    const { campaigns } = setupNational();
+    const { rpc } = setupNational();
     const result = await submitCampaignAction(
       baseSubmitData({ is_national: true, claim_deadline: "2026-02-31" }) as Parameters<
         typeof submitCampaignAction
       >[0]
     );
     expect(result.error).toBe("Tanggal batas klaim tidak valid");
-    expect(campaigns.update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 });
 
@@ -579,18 +547,14 @@ describe("SKP milik akun lain", () => {
       | null,
     actor = { role: "user", region_id: "region-ejb", department: { name: "Sales" } } as Record<string, unknown>,
   } = {}) {
-    const update = vi.fn();
+    const rpc = makeSaveRpc();
     const chain: Record<string, unknown> = {
       select: vi.fn().mockImplementation(() => chain),
       eq: vi.fn().mockImplementation(() => chain),
       maybeSingle: vi.fn().mockResolvedValue({ data: campaign }),
-      update: vi.fn().mockImplementation((p: unknown) => {
-        update(p);
-        return chain;
-      }),
-      then: (resolve: (v: unknown) => void) => resolve({ data: [{ id: uuid }], error: null }),
     };
     const mockClient = {
+      rpc,
       auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
       from: vi.fn().mockImplementation((table: string) => {
         if (table === "users")
@@ -600,49 +564,133 @@ describe("SKP milik akun lain", () => {
       }),
     };
     (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
-    return { update };
+    return { rpc };
   }
 
   const draftInput = { id: uuid, name: "Draft rekan", department_id: uuid, brand_id: uuid, region_id: uuid };
 
   it("rekan Sales satu region boleh menyimpan draft SKP ditolak buatan ASS", async () => {
-    const { update } = setupOtherCreator();
+    const { rpc } = setupOtherCreator();
     const result = await saveDraftCampaignAction(draftInput);
     expect(result.error).toBeUndefined();
-    expect(update).toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalled();
   });
 
   it("akun region lain: simpan draft gagal dengan pesan jelas, tanpa mengubah apa pun", async () => {
-    const { update } = setupOtherCreator({
+    const { rpc } = setupOtherCreator({
       actor: { role: "user", region_id: "region-lain", department: { name: "Sales" } },
     });
     const result = await saveDraftCampaignAction(draftInput);
     expect(result.error).toContain("di luar region Anda");
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("akun region lain: ajukan ditolak sebelum mengubah apa pun", async () => {
-    const { update } = setupOtherCreator({
+    const { rpc } = setupOtherCreator({
       actor: { role: "user", region_id: "region-lain", department: { name: "Sales" } },
     });
     const result = await submitCampaignAction(baseSubmitData());
     expect(result.error).toContain("di luar region Anda");
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("SKP tidak terlihat (RLS) ditolak", async () => {
-    const { update } = setupOtherCreator({ campaign: null });
+    const { rpc } = setupOtherCreator({ campaign: null });
     const result = await submitCampaignAction(baseSubmitData());
     expect(result.error).toContain("di luar region Anda");
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("admin tidak bisa menyimpan draft milik orang lain lewat form", async () => {
-    const { update } = setupOtherCreator({
+    const { rpc } = setupOtherCreator({
       actor: { role: "admin", region_id: null, department: null },
     });
     const result = await saveDraftCampaignAction(draftInput);
     expect(result.error).toBeDefined();
-    expect(update).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+  });
+});
+
+// -------------------------------------------------------
+// Depo SKP (Isian Depo Fase 4): satu operasi dengan SKP
+// -------------------------------------------------------
+
+describe("depo SKP", () => {
+  const depotId = "22222222-2222-4222-8222-222222222222";
+
+  function setupDepot(result?: Parameters<typeof makeSaveRpc>[1]) {
+    const captured: { args?: SaveArgs } = {};
+    const history = vi.fn().mockResolvedValue({ error: null });
+    const mockClient = {
+      rpc: makeSaveRpc(captured, result),
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "users")
+          return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
+        if (table === "departments") return makeQueryChain({ name: "Sales" });
+        if (table === "campaign_files") return makeFileCountChain(1);
+        if (table === "campaigns") return makeOwnedChain();
+        if (table === "approval_history") return { insert: history };
+        return {};
+      }),
+    };
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
+    return { captured, history };
+  }
+
+  const draft = {
+    name: "Draft",
+    department_id: uuid,
+    brand_id: uuid,
+    region_id: uuid,
+    distributor_id: uuid,
+  };
+
+  it("draft baru dan ajukan mengirim depo bersama isian SKP", async () => {
+    const a = setupDepot();
+    expect(await saveDraftCampaignAction({ ...draft, depot_ids: [depotId] })).toEqual({
+      campaignId: uuid,
+    });
+    expect(a.captured.args).toMatchObject({ p_id: null, p_depot_ids: [depotId] });
+    expect(a.captured.args?.p_fields).not.toHaveProperty("depot_ids");
+
+    const b = setupDepot();
+    const result = await submitCampaignAction(
+      baseSubmitData({ distributor_id: uuid, depot_ids: [depotId] }) as Parameters<
+        typeof submitCampaignAction
+      >[0]
+    );
+    expect(result.error).toBeUndefined();
+    expect(b.captured.args).toMatchObject({
+      p_id: uuid,
+      p_fields: { status: "submitted" },
+      p_depot_ids: [depotId],
+    });
+  });
+
+  it("tanpa daftar depo, depo SKP tidak disentuh", async () => {
+    const { captured } = setupDepot();
+    await saveDraftCampaignAction({ ...draft, id: uuid });
+    expect(captured.args).toMatchObject({ p_id: uuid, p_depot_ids: null });
+  });
+
+  it("depo tidak sah: pesan database diteruskan dan riwayat Ajukan tidak ditulis", async () => {
+    const message = 'Depo "Bogor" sudah dinonaktifkan. Lepas centangnya atau pilih depo lain.';
+    const { history } = setupDepot({ data: null, error: { message } });
+    expect((await saveDraftCampaignAction({ ...draft, depot_ids: [depotId] })).error).toBe(message);
+    const result = await submitCampaignAction(
+      baseSubmitData({ distributor_id: uuid, depot_ids: [depotId] }) as Parameters<
+        typeof submitCampaignAction
+      >[0]
+    );
+    expect(result.error).toBe(message);
+    expect(history).not.toHaveBeenCalled();
+  });
+
+  it("SKP yang tidak bisa diedit (hasil null) ditolak dengan pesan jelas", async () => {
+    setupDepot({ data: null, error: null });
+    expect((await saveDraftCampaignAction({ ...draft, id: uuid })).error).toContain(
+      "di luar region Anda"
+    );
   });
 });

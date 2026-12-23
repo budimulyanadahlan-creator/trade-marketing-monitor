@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { z } from "zod";
-import type { CampaignStatus, CampaignFileRow } from "@/types/database";
+import type { CampaignRow, CampaignStatus, CampaignFileRow } from "@/types/database";
 import { sendSkpSubmittedEmail } from "@/lib/email";
 import { distributorClaimActionError } from "@/lib/distributor-campaign-guard";
 import { distributorRequiredError } from "@/lib/campaign-distributor-required";
@@ -104,6 +104,30 @@ async function resolveNationalForm(
   return { error, columns: error ? {} : nationalFormColumns(actor, fields) };
 }
 
+/**
+ * Menulis isian form SKP beserta deponya dalam satu operasi (migrasi 099):
+ * depo yang tidak sah membatalkan seluruh penyimpanan. `depotIds` undefined =
+ * depo SKP tidak disentuh. Fungsinya berjalan dengan hak pemanggil, jadi RLS
+ * campaigns tetap berlaku; id null = SKP tidak bisa diedit pemanggil.
+ */
+async function saveCampaignForm(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  id: string | null,
+  fields: Partial<CampaignRow>,
+  depotIds: string[] | undefined
+): Promise<{ id: string; error: null } | { id: null; error: string }> {
+  const { data, error } = await supabase.rpc("save_campaign_form", {
+    p_id: id,
+    p_fields: fields,
+    p_depot_ids: depotIds ?? null,
+  });
+  if (error) return { id: null, error: error.message };
+  if (!data) return { id: null, error: NOT_EDITOR_ERROR };
+  return { id: data, error: null };
+}
+
+const depotIdsSchema = z.array(z.string().uuid("Depo tidak valid")).optional();
+
 // ============================================================
 // SAVE DRAFT
 // ============================================================
@@ -129,6 +153,7 @@ const draftSchema = z.object({
   end_date: z.string().optional().nullable(),
   is_national: z.boolean().optional().nullable(),
   claim_deadline: z.string().optional().nullable(),
+  depot_ids: depotIdsSchema,
 });
 
 export type SaveDraftResult = { error?: string; campaignId?: string };
@@ -138,7 +163,7 @@ export async function saveDraftCampaignAction(
 ): Promise<SaveDraftResult> {
   try {
     const active = await requireActiveUser();
-    const { supabase, userId, profile } = active;
+    const { supabase, profile } = active;
 
     const parsed = draftSchema.safeParse(data);
     if (!parsed.success) {
@@ -176,25 +201,11 @@ export async function saveDraftCampaignAction(
     if (id) {
       const editError = await draftEditError(active, id);
       if (editError) return { error: editError };
-      const { data: updated, error } = await supabase
-        .from("campaigns")
-        .update(payload)
-        .eq("id", id)
-        .select("id");
-      if (error) return { error: error.message };
-      if (!updated?.length) return { error: NOT_EDITOR_ERROR };
-      revalidatePath("/campaigns");
-      return { campaignId: id };
-    } else {
-      const { data: created, error } = await supabase
-        .from("campaigns")
-        .insert({ ...payload, created_by: userId })
-        .select("id")
-        .single();
-      if (error) return { error: error.message };
-      revalidatePath("/campaigns");
-      return { campaignId: created.id };
     }
+    const saved = await saveCampaignForm(supabase, id ?? null, payload, fields.depot_ids);
+    if (saved.error !== null) return { error: saved.error };
+    revalidatePath("/campaigns");
+    return { campaignId: saved.id };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }
@@ -227,6 +238,7 @@ const submitSchema = z.object({
   end_date: z.string().min(1, "Tanggal selesai harus diisi"),
   is_national: z.boolean().optional().nullable(),
   claim_deadline: z.string().optional().nullable(),
+  depot_ids: depotIdsSchema,
 });
 
 export type SubmitCampaignResult = { error?: string; success?: boolean };
@@ -288,9 +300,10 @@ export async function submitCampaignAction(
       }
     }
 
-    const { data: submitted, error } = await supabase
-      .from("campaigns")
-      .update({
+    const saved = await saveCampaignForm(
+      supabase,
+      id,
+      {
         name: fields.name,
         department_id: fields.department_id,
         brand_id: fields.brand_id,
@@ -308,15 +321,13 @@ export async function submitCampaignAction(
         sales_projection: fields.sales_projection ?? 0,
         start_date: fields.start_date,
         end_date: fields.end_date,
+        // submitted_at diisi database.
         status: "submitted" as CampaignStatus,
-        submitted_at: new Date().toISOString(),
         ...national.columns,
-      })
-      .eq("id", id)
-      .select("id");
-
-    if (error) return { error: error.message };
-    if (!submitted?.length) return { error: NOT_EDITOR_ERROR };
+      },
+      fields.depot_ids
+    );
+    if (saved.error !== null) return { error: saved.error };
 
     await supabase.from("approval_history").insert({
       campaign_id: id,

@@ -2,7 +2,7 @@
  * Master depo (plans/prd-depo-skp.md). Depo = cabang/gudang milik persis satu
  * perusahaan distributor di satu region; depo induk tidak diwariskan ke anak.
  *
- * Murni, tanpa I/O. Padanan di database: migrasi 097.
+ * Murni, tanpa I/O. Padanan di database: migrasi 097 (master) dan 099 (depo SKP).
  */
 
 import { isNationalRegionName } from "./national-skp";
@@ -42,4 +42,41 @@ export function isDepotRegion(region: Pick<RegionRow, "name" | "is_active">): bo
 
 export function depotRegionOptions(regions: DepotRegion[]): DepotRegion[] {
   return regions.filter(isDepotRegion).sort((a, b) => compareNames(a.name, b.name));
+}
+
+/** Pilihan depo di form SKP: depo aktif milik persis distributor + region SKP. */
+export function depotOptionsForCampaign(
+  depots: DepotListRow[],
+  distributorId: string,
+  regionId: string
+): DepotListRow[] {
+  return depots
+    .filter((d) => d.is_active && d.distributor_id === distributorId && d.region_id === regionId)
+    .sort((a, b) => compareNames(a.name, b.name));
+}
+
+type DepotFormScope = {
+  distributor_id: string;
+  region_id: string;
+  is_national: boolean;
+  depot_ids: string[];
+};
+
+/**
+ * Menggabungkan perubahan isian form SKP. Pilihan depo dikosongkan bila
+ * distributor, region, atau tanda nasional benar-benar berubah, supaya depo
+ * milik distributor/region lama tidak ikut tersimpan.
+ */
+export function mergeDepotForm<T extends DepotFormScope>(prev: T, patch: Partial<T>): T {
+  const next = { ...prev, ...patch };
+  const scopeChanged =
+    next.distributor_id !== prev.distributor_id ||
+    next.region_id !== prev.region_id ||
+    next.is_national !== prev.is_national;
+  return scopeChanged ? { ...next, depot_ids: [] } : next;
+}
+
+/** Teks baris Depo di detail SKP; tanpa depo = berlaku untuk semua depo. */
+export function campaignDepotLabel(names: string[]): string {
+  return names.length > 0 ? [...names].sort(compareNames).join(", ") : "Semua depo";
 }

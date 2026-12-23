@@ -63,6 +63,13 @@ export default async function CampaignsPage({
       .order("name"),
     supabase.from("vendors").select("id, name").eq("is_active", true).order("name"),
     supabase.from("distributors").select("id, name").eq("is_active", true).order("name"),
+    fetchAllRows(
+      supabase
+        .from("distributor_depots")
+        .select("id, distributor_id, region_id, name, is_active")
+        .eq("is_active", true)
+        .order("name")
+    ),
     supabase
       .from("master_budgets")
       .select("id, promotion_category_id, fiscal_year, quarter, total_amount")
@@ -478,6 +485,7 @@ export default async function CampaignsPage({
     { data: actionApprovals },
     { data: vendors },
     { data: distributors },
+    { data: depots },
     { data: masterBudgets },
   ] = await masterDataPromise;
 
@@ -505,6 +513,7 @@ export default async function CampaignsPage({
       actionApprovals={actionApprovals ?? []}
       vendors={vendors ?? []}
       distributors={distributors ?? []}
+      depots={depots}
       masterBudgets={masterBudgets ?? []}
       lockedRegionId={lockedRegionId}
       receiptedCampaignIds={receiptedCampaignIds}

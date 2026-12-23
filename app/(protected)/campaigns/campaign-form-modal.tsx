@@ -32,6 +32,7 @@ import {
   isDistributorRequiredDepartment,
 } from "@/lib/campaign-distributor-required";
 import { isNationalRegionName, nationalFormError } from "@/lib/national-skp";
+import { depotOptionsForCampaign, mergeDepotForm, type DepotListRow } from "@/lib/distributor-depots";
 import type { CampaignFileRow } from "@/types/database";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -49,6 +50,7 @@ interface FormData {
   action_approval_id: string;
   vendor_id: string;
   distributor_id: string;
+  depot_ids: string[];
   store_id: string;
   objective: string;
   mechanism: string;
@@ -89,6 +91,8 @@ interface CampaignFormModalProps {
   actionApprovals: { id: string; name: string; brand_id: string | null; start_date: string; end_date: string; target_budget: number; master_budget: { promotion_category_id: string } | null }[];
   vendors: { id: string; name: string }[];
   distributors: { id: string; name: string }[];
+  /** Master depo untuk isian Depo; tidak diisi = isian Depo tidak tampil. */
+  depots?: DepotListRow[];
   masterBudgets?: MasterBudgetInfo[];
   /** When set, region dropdown is locked to this single region (Sales dept users). */
   lockedRegionId?: string | null;
@@ -283,6 +287,57 @@ function Step1({
 
 // ─── Step 2 ────────────────────────────────────────────────────────────────
 
+function DepotField({
+  data,
+  onChange,
+  depots,
+}: {
+  data: FormData;
+  onChange: (patch: Partial<FormData>) => void;
+  depots: DepotListRow[];
+}) {
+  const options = depotOptionsForCampaign(depots, data.distributor_id, data.region_id);
+
+  function toggle(id: string, checked: boolean) {
+    onChange({
+      depot_ids: checked ? [...data.depot_ids, id] : data.depot_ids.filter((d) => d !== id),
+    });
+  }
+
+  return (
+    <fieldset className="space-y-1.5" disabled={!data.distributor_id}>
+      <legend className="text-sm font-medium text-slate-300">
+        Depo
+        <span className="ml-2 text-xs font-normal text-slate-500">(opsional)</span>
+      </legend>
+      {!data.distributor_id ? (
+        <p className="rounded-md border border-white/10 bg-white/3 px-3 py-2.5 text-sm text-slate-500 opacity-60">
+          Pilih distributor dulu
+        </p>
+      ) : options.length === 0 ? (
+        <p className="rounded-md border border-white/10 bg-white/3 px-3 py-2.5 text-sm text-slate-500">
+          Belum ada depo terdaftar untuk distributor ini di region ini
+        </p>
+      ) : (
+        <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border border-white/10 bg-white/3 px-3 py-2.5">
+          {options.map((d) => (
+            <label key={d.id} className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-emerald-500"
+                checked={data.depot_ids.includes(d.id)}
+                onChange={(e) => toggle(d.id, e.target.checked)}
+              />
+              <span className="text-sm text-slate-200">{d.name}</span>
+            </label>
+          ))}
+        </div>
+      )}
+      <p className="text-xs text-slate-500">Kosong = berlaku untuk semua depo</p>
+    </fieldset>
+  );
+}
+
 const STORE_ID_CATEGORY_CODES = ["TP1", "TP3", "TP4"];
 
 function Step2({
@@ -293,6 +348,7 @@ function Step2({
   actionApprovals,
   vendors,
   distributors,
+  depots,
   distributorRequired,
 }: {
   data: FormData;
@@ -302,6 +358,8 @@ function Step2({
   actionApprovals: { id: string; name: string; master_budget: { promotion_category_id: string } | null }[];
   vendors: { id: string; name: string }[];
   distributors: { id: string; name: string }[];
+  /** undefined = isian Depo disembunyikan. */
+  depots: DepotListRow[] | undefined;
   /** Sales / Trade Marketing: Distributor wajib (SKP tanpa distributor tidak terlihat distributor). */
   distributorRequired: boolean;
 }) {
@@ -453,6 +511,10 @@ function Step2({
           </p>
         )}
       </div>
+      )}
+
+      {!hideDistributor && depots && (
+        <DepotField data={data} onChange={onChange} depots={depots} />
       )}
 
       <div className="space-y-1.5">
@@ -832,6 +894,7 @@ const EMPTY_FORM: FormData = {
   action_approval_id: "",
   vendor_id: "",
   distributor_id: "",
+  depot_ids: [],
   store_id: "",
   objective: "",
   mechanism: "",
@@ -857,6 +920,7 @@ export function CampaignFormModal({
   actionApprovals,
   vendors,
   distributors,
+  depots,
   masterBudgets,
   lockedRegionId,
   canMarkNational = false,
@@ -913,8 +977,14 @@ export function CampaignFormModal({
       }
     : {};
 
+  // Isian Depo baru tersedia saat membuat SKP. Mengedit SKP yang sudah ada
+  // menyusul di Fase 5 (plans/plan-depo-skp.md): sampai saat itu depo yang
+  // tersimpan tidak dikirim ulang, supaya tidak terhapus tanpa terlihat.
+  const formDepots = initialData?.id ? undefined : depots;
+  const depotFields = formDepots ? { depot_ids: formData.depot_ids } : {};
+
   const patch = useCallback((p: Partial<FormData>) => {
-    setFormData((prev) => ({ ...prev, ...p }));
+    setFormData((prev) => mergeDepotForm(prev, p));
     setError(null);
   }, []);
 
@@ -1002,6 +1072,7 @@ export function CampaignFormModal({
         sales_projection: Number(formData.sales_projection.replace(/\D/g, "")) || 0,
         start_date: formData.start_date || null,
         end_date: formData.end_date || null,
+        ...depotFields,
         ...nationalFields,
       });
 
@@ -1114,6 +1185,7 @@ export function CampaignFormModal({
         sales_projection: Number(formData.sales_projection.replace(/\D/g, "")) || 0,
         start_date: formData.start_date,
         end_date: formData.end_date,
+        ...depotFields,
         ...nationalFields,
       });
 
@@ -1171,6 +1243,7 @@ export function CampaignFormModal({
               actionApprovals={actionApprovals}
               vendors={vendors}
               distributors={distributors}
+              depots={formDepots}
               distributorRequired={isDistributorRequiredDepartment(
                 departments.find((d) => d.id === formData.department_id)?.name
               )}

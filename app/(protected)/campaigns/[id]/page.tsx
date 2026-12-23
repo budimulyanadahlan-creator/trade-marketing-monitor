@@ -227,6 +227,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: realizationsRaw },
     { data: receiptsRaw },
     { data: claimEventsRaw },
+    { data: depotsRaw },
   ] = await Promise.all([
     supabase
       .from("users")
@@ -281,6 +282,11 @@ export default async function CampaignDetailPage({ params }: Props) {
       )
       .eq("campaign_id", id)
       .order("created_at", { ascending: true }),
+    // Depo SKP: RLS mengikuti hak baca SKP (migrasi 099).
+    supabase
+      .from("campaign_depots")
+      .select("depot:distributor_depots(name)")
+      .eq("campaign_id", id),
   ]);
 
   const userRole = (userProfile?.role ?? "user") as UserRole;
@@ -291,6 +297,12 @@ export default async function CampaignDetailPage({ params }: Props) {
   // (Pusat perusahaan induk) agar tombol aksi disembunyikan di klien.
   if (!campaignRaw) notFound();
   const campaign = campaignRaw as unknown as CampaignWithJoins;
+
+  // null = gagal dibaca; jangan ditampilkan sebagai "Semua depo".
+  const depotNames =
+    (depotsRaw as { depot: { name: string } | null }[] | null)?.flatMap((r) =>
+      r.depot ? [r.depot.name] : []
+    ) ?? null;
 
   const accessTarget = {
     distributor_id: campaign.distributor_id ?? null,
@@ -880,6 +892,7 @@ export default async function CampaignDetailPage({ params }: Props) {
   return (
     <CampaignDetailClient
       campaign={campaign}
+      depotNames={depotNames}
       files={files}
       approvalHistory={approvalHistory}
       realizations={realizations}

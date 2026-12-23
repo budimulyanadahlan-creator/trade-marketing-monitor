@@ -24,6 +24,7 @@ import { canEditCampaignDraft, type DraftEditActor } from "@/lib/campaign-edit-a
 import { Plus, ExternalLink, Pencil, CheckSquare, Download, Trash2, CheckCircle2, AlertTriangle, X, Globe, FileClock } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
+import type { DepotListRow } from "@/lib/distributor-depots";
 import { filterBySearch } from "@/lib/search";
 import { getStatusConfig, statusConfig } from "@/lib/campaign-status";
 import { Select } from "@/components/ui/select";
@@ -59,6 +60,8 @@ interface Props {
   actionApprovals: { id: string; name: string; brand_id: string | null; start_date: string; end_date: string; target_budget: number; master_budget: { promotion_category_id: string } | null }[];
   vendors: { id: string; name: string }[];
   distributors: { id: string; name: string }[];
+  /** Depo aktif untuk isian Depo di form SKP baru. */
+  depots: DepotListRow[];
   masterBudgets: { id: string; promotion_category_id: string; fiscal_year: number; quarter: number; total_amount: number }[];
   lockedRegionId?: string | null;
   /** Admin only: daftar sedang difilter `?distributor=none` (SKP tanpa distributor). */
@@ -115,6 +118,7 @@ export function CampaignsClient({
   actionApprovals,
   vendors,
   distributors,
+  depots,
   masterBudgets,
   lockedRegionId,
   noDistributorOnly = false,
@@ -175,7 +179,7 @@ export function CampaignsClient({
   // checklist readiness: only the roles that actually act on claim_submitted
   // items (per PRD, manager only monitors read-only at the detail page).
   const canSeeClaimVerificationProgress = ["finance", "admin", "superadmin"].includes(userRole);
-  const masterData = { departments, brands, regions, channels, categories, actionApprovals, vendors, distributors, masterBudgets, lockedRegionId };
+  const masterData = { departments, brands, regions, channels, categories, actionApprovals, vendors, distributors, depots, masterBudgets, lockedRegionId };
 
   function isChecklistReady(campaignId: string): boolean {
     const status = checklistStatusByCampaignId[campaignId];

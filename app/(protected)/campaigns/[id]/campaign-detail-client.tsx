@@ -102,6 +102,7 @@ import {
   acceptClaimItemAction,
   requestClaimItemRevisionAction,
 } from "@/app/actions/claim-verification";
+import { campaignDepotLabel } from "@/lib/distributor-depots";
 import { CampaignFormModal } from "../campaign-form-modal";
 import type {
   CampaignRow,
@@ -172,6 +173,8 @@ export type ChildOwnerOption = { id: string; full_name: string; hasOpenClaim: bo
 
 interface Props {
   campaign: CampaignWithJoins;
+  /** Nama depo SKP; kosong = semua depo, null = gagal dibaca. */
+  depotNames: string[] | null;
   files: CampaignFileRow[];
   approvalHistory: ApprovalHistoryWithActor[];
   realizations: RealizationWithCreator[];
@@ -3442,6 +3445,7 @@ function CancelChildClaimDialog({
 
 export function CampaignDetailClient({
   campaign,
+  depotNames,
   files,
   approvalHistory,
   realizations,
@@ -4394,6 +4398,9 @@ export function CampaignDetailClient({
             label="Distributor"
             value={isNational ? "Semua distributor (SKP Nasional)" : campaign.distributor?.name}
           />
+          {campaign.distributor_id && (
+            <DetailRow label="Depo" value={depotNames && campaignDepotLabel(depotNames)} />
+          )}
           {isNationalChild && (
             <DetailRow
               label="Pemilik Klaim"

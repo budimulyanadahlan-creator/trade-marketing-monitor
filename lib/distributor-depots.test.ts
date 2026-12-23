@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { countActiveDepots, depotRegionOptions, depotsOfDistributor } from "./distributor-depots";
+import {
+  campaignDepotLabel,
+  countActiveDepots,
+  depotOptionsForCampaign,
+  depotRegionOptions,
+  depotsOfDistributor,
+  mergeDepotForm,
+} from "./distributor-depots";
 
 const regions = [
   { id: "r-jabar", name: "West Java", is_active: true },
@@ -38,5 +45,55 @@ describe("countActiveDepots", () => {
 describe("depotRegionOptions", () => {
   it("hanya region aktif, tanpa National, urut nama", () => {
     expect(depotRegionOptions(regions).map((r) => r.name)).toEqual(["East Java", "West Java"]);
+  });
+});
+
+describe("depotOptionsForCampaign", () => {
+  const all = [
+    ...depots,
+    { id: "5", distributor_id: "induk", region_id: "r-jabar", name: "depo Banjar", is_active: true },
+  ];
+
+  it("hanya depo aktif milik distributor + region itu, urut nama", () => {
+    expect(depotOptionsForCampaign(all, "induk", "r-jabar").map((d) => d.id)).toEqual(["5", "1"]);
+    expect(depotOptionsForCampaign(all, "anak", "r-jatim").map((d) => d.id)).toEqual(["4"]);
+    expect(depotOptionsForCampaign(all, "anak", "r-jabar")).toEqual([]);
+  });
+
+  it("kosong sebelum distributor atau region dipilih", () => {
+    expect(depotOptionsForCampaign(all, "", "r-jabar")).toEqual([]);
+    expect(depotOptionsForCampaign(all, "induk", "")).toEqual([]);
+  });
+});
+
+describe("mergeDepotForm", () => {
+  const form = {
+    name: "SKP",
+    distributor_id: "induk",
+    region_id: "r-jabar",
+    is_national: false,
+    depot_ids: ["1", "5"],
+  };
+
+  it("mengosongkan depo saat distributor, region, atau tanda nasional berubah", () => {
+    expect(mergeDepotForm(form, { distributor_id: "anak" }).depot_ids).toEqual([]);
+    expect(mergeDepotForm(form, { region_id: "r-jatim" }).depot_ids).toEqual([]);
+    expect(mergeDepotForm(form, { is_national: true }).depot_ids).toEqual([]);
+  });
+
+  it("mempertahankan depo saat isian lain berubah atau nilainya tetap sama", () => {
+    expect(mergeDepotForm(form, { name: "Baru" })).toEqual({ ...form, name: "Baru" });
+    expect(mergeDepotForm(form, { distributor_id: "induk" }).depot_ids).toEqual(["1", "5"]);
+  });
+
+  it("menerima perubahan centang depo", () => {
+    expect(mergeDepotForm(form, { depot_ids: ["5"] }).depot_ids).toEqual(["5"]);
+  });
+});
+
+describe("campaignDepotLabel", () => {
+  it("nama dipisah koma urut nama, atau Semua depo bila kosong", () => {
+    expect(campaignDepotLabel(["Depo Siantar", "depo Medan"])).toBe("depo Medan, Depo Siantar");
+    expect(campaignDepotLabel([])).toBe("Semua depo");
   });
 });
