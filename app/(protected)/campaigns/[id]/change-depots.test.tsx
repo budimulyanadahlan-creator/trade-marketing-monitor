@@ -3,13 +3,18 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const changeDepots = vi.fn();
+const createChildClaim = vi.fn();
+const push = vi.fn();
 const toast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
 vi.mock("sonner", () => ({ toast }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push }) }));
 // Diimpor tidak langsung lewat server action lain; butuh API key saat dimuat.
 vi.mock("@/lib/email", () => ({}));
 vi.mock("@/app/actions/campaigns", () => ({
   changeCampaignDepotsAction: (id: string, ids: string[]) => changeDepots(id, ids),
+}));
+vi.mock("@/app/actions/national-skp", () => ({
+  createChildClaimAction: (...args: unknown[]) => createChildClaim(...args),
 }));
 
 const { CampaignDetailClient } = await import("./campaign-detail-client");
@@ -172,5 +177,30 @@ describe("catatan perubahan depo", () => {
     expect(screen.getByText("Riwayat Perubahan Depo")).toBeTruthy();
     expect(screen.getByText("Medan, Siantar → Semua depo")).toBeTruthy();
     expect(screen.getByText(/Admin Satu · 24 Des 2026.*10[.:]00/)).toBeTruthy();
+  });
+});
+
+describe("regresi Fase 9", () => {
+  it("approver melihat baris Depo saat meninjau SKP yang diajukan", () => {
+    show({ userRole: "manager" }, { status: "submitted" });
+    expect(screen.getByText("Medan, Tutup")).toBeTruthy();
+    cleanup();
+    show({ userRole: "manager", attachedDepots: [] }, { status: "submitted" });
+    expect(screen.getByText("Semua depo")).toBeTruthy();
+  });
+
+  it("Buat Klaim di SKP Nasional tetap satu klik tanpa pertanyaan depo", async () => {
+    push.mockReset();
+    createChildClaim.mockReset().mockResolvedValue({ success: true, childId: "k1" });
+    show(
+      { userRole: "distributor", attachedDepots: [], correctionDepots: null },
+      { status: "approved", is_national: true, distributor_id: null, distributor: null }
+    );
+    expect(screen.queryByText("Depo")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Buat Klaim" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/campaigns/k1"));
+    expect(createChildClaim.mock.calls).toEqual([["c1"]]);
   });
 });
