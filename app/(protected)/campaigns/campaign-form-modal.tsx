@@ -32,6 +32,7 @@ import {
   isDistributorRequiredDepartment,
 } from "@/lib/campaign-distributor-required";
 import { isNationalRegionName, nationalFormError } from "@/lib/national-skp";
+import { DepotCheckboxList } from "./depot-checkbox-list";
 import { depotOptionsForCampaign, mergeDepotForm, type DepotListRow } from "@/lib/distributor-depots";
 import type { CampaignFileRow } from "@/types/database";
 
@@ -311,12 +312,6 @@ function DepotField({
     attachedDepots
   );
 
-  function toggle(id: string, checked: boolean) {
-    onChange({
-      depot_ids: checked ? [...data.depot_ids, id] : data.depot_ids.filter((d) => d !== id),
-    });
-  }
-
   return (
     <fieldset className="space-y-1.5" disabled={!data.distributor_id}>
       <legend className="text-sm font-medium text-slate-300">
@@ -327,27 +322,12 @@ function DepotField({
         <p className="rounded-md border border-white/10 bg-white/3 px-3 py-2.5 text-sm text-slate-500 opacity-60">
           Pilih distributor dulu
         </p>
-      ) : options.length === 0 ? (
-        <p className="rounded-md border border-white/10 bg-white/3 px-3 py-2.5 text-sm text-slate-500">
-          Belum ada depo terdaftar untuk distributor ini di region ini
-        </p>
       ) : (
-        <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border border-white/10 bg-white/3 px-3 py-2.5">
-          {options.map((d) => (
-            <label key={d.id} className="flex cursor-pointer items-center gap-2">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-emerald-500"
-                checked={data.depot_ids.includes(d.id)}
-                onChange={(e) => toggle(d.id, e.target.checked)}
-              />
-              <span className="text-sm text-slate-200">
-                {d.name}
-                {!d.is_active && <span className="text-slate-500"> (nonaktif)</span>}
-              </span>
-            </label>
-          ))}
-        </div>
+        <DepotCheckboxList
+          options={options}
+          selectedIds={data.depot_ids}
+          onChange={(depot_ids) => onChange({ depot_ids })}
+        />
       )}
       <p className="text-xs text-slate-500">Kosong = berlaku untuk semua depo</p>
     </fieldset>

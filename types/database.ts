@@ -111,6 +111,19 @@ export type CampaignDepotRow = {
   depot_id: string;
 };
 
+/**
+ * Catatan "Ubah Depo" oleh admin (migrasi 101). Nama depo saat itu, bukan id;
+ * daftar kosong = semua depo. Hanya ditulis fungsi change_campaign_depots.
+ */
+export type CampaignDepotChangeRow = {
+  id: string;
+  campaign_id: string;
+  actor_id: string | null;
+  before_names: string[];
+  after_names: string[];
+  created_at: string;
+};
+
 export type MasterBudgetRow = {
   id: string;
   promotion_category_id: string;
@@ -1002,6 +1015,27 @@ export type Database = {
             columns: ["depot_id"];
             isOneToOne: false;
             referencedRelation: "distributor_depots";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      campaign_depot_changes: {
+        Row: CampaignDepotChangeRow;
+        Insert: never;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "campaign_depot_changes_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "campaigns";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "campaign_depot_changes_actor_id_fkey";
+            columns: ["actor_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
             referencedColumns: ["id"];
           }
         ];
@@ -2009,6 +2043,10 @@ export type Database = {
           p_depot_ids: string[] | null;
         };
         Returns: string | null;
+      };
+      change_campaign_depots: {
+        Args: { p_campaign_id: string; p_depot_ids: string[] };
+        Returns: boolean;
       };
       increment_skp_counter: {
         Args: { p_year: number; p_month: number };

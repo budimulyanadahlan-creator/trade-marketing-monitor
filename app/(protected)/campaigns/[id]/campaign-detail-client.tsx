@@ -102,10 +102,18 @@ import {
   acceptClaimItemAction,
   requestClaimItemRevisionAction,
 } from "@/app/actions/claim-verification";
-import { campaignDepotLabel, type DepotListRow } from "@/lib/distributor-depots";
+import { changeCampaignDepotsAction } from "@/app/actions/campaigns";
+import {
+  campaignDepotLabel,
+  depotOptionsForCampaign,
+  type DepotListRow,
+} from "@/lib/distributor-depots";
+import { formatAuditTimestamp } from "@/lib/posm";
+import { DepotCheckboxList } from "../depot-checkbox-list";
 import { CampaignFormModal } from "../campaign-form-modal";
 import type {
   CampaignRow,
+  CampaignDepotChangeRow,
   CampaignFileRow,
   ApprovalHistoryRow,
   RealizationRow,
@@ -161,6 +169,10 @@ type ClaimEventWithActor = ClaimEventRow & {
   to_user?: { full_name: string } | null;
 };
 
+type DepotChangeWithActor = CampaignDepotChangeRow & {
+  actor: { full_name: string } | null;
+};
+
 /** Akun distributor yang boleh dipilih sebagai pemegang klaim baru (Fase 10). */
 export type ClaimHolderOption = { id: string; full_name: string };
 
@@ -173,9 +185,15 @@ export type ChildOwnerOption = { id: string; full_name: string; hasOpenClaim: bo
 
 interface Props {
   campaign: CampaignWithJoins;
-  /** Nama depo SKP; kosong = semua depo, null = gagal dibaca. */
   /** Depo SKP; null = gagal dibaca. */
   attachedDepots: DepotListRow[] | null;
+  /**
+   * Depo aktif milik distributor + region SKP untuk "Ubah Depo"; hanya terisi
+   * untuk admin/superadmin pada SKP yang punya distributor.
+   */
+  correctionDepots: DepotListRow[] | null;
+  /** Catatan "Ubah Depo", terbaru di atas. */
+  depotChanges: DepotChangeWithActor[];
   files: CampaignFileRow[];
   approvalHistory: ApprovalHistoryWithActor[];
   realizations: RealizationWithCreator[];
@@ -1830,6 +1848,94 @@ function TransferChildOwnerDialog({
 }
 
 // ============================================================
+// Ubah Depo — admin/superadmin, status apa pun (Isian Depo Fase 8)
+// ============================================================
+
+function ChangeDepotsDialog({
+  campaignId,
+  options,
+  attachedIds,
+  onClose,
+}: {
+  campaignId: string;
+  options: DepotListRow[];
+  attachedIds: string[];
+  onClose: () => void;
+}) {
+  const [selectedIds, setSelectedIds] = useState(attachedIds);
+  const [isPending, startTransition] = useTransition();
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      const result = await changeCampaignDepotsAction(campaignId, selectedIds);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      if (result.changed) toast.success("Depo SKP berhasil diubah");
+      else toast.info("Tidak ada perubahan depo");
+      onClose();
+    });
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !isPending && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Ubah Depo</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-slate-400">
+            Status SKP tidak berubah dan tidak perlu approval ulang. Perubahan dicatat di halaman
+            ini.
+          </p>
+          <div className="space-y-1.5">
+            <DepotCheckboxList
+              options={options}
+              selectedIds={selectedIds}
+              onChange={setSelectedIds}
+            />
+            <p className="text-xs text-slate-500">Kosong = berlaku untuk semua depo</p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={isPending}>
+              Batal
+            </Button>
+            <Button type="submit" disabled={isPending || options.length === 0}>
+              {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Simpan
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DepotChangesSection({ changes }: { changes: DepotChangeWithActor[] }) {
+  return (
+    <div className="rounded-xl border border-white/8 bg-white/2 p-6">
+      <h2 className="text-sm font-semibold text-slate-300 mb-3 uppercase tracking-wider">
+        Riwayat Perubahan Depo
+      </h2>
+      <ol className="divide-y divide-white/6">
+        {changes.map((c) => (
+          <li key={c.id} className="py-3 first:pt-0 last:pb-0">
+            <p className="text-xs text-slate-500">
+              {c.actor?.full_name ?? "—"} · {formatAuditTimestamp(c.created_at)}
+            </p>
+            <p className="mt-1 text-sm text-slate-200">
+              {campaignDepotLabel(c.before_names)} → {campaignDepotLabel(c.after_names)}
+            </p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+// ============================================================
 // Transfer Claim Holder Dialog (Fase 10)
 // ============================================================
 
@@ -3448,6 +3554,8 @@ function CancelChildClaimDialog({
 export function CampaignDetailClient({
   campaign,
   attachedDepots,
+  correctionDepots,
+  depotChanges,
   files,
   approvalHistory,
   realizations,
@@ -3488,6 +3596,7 @@ export function CampaignDetailClient({
 }: Props) {
   const router = useRouter();
   const [editOpen, setEditOpen] = useState(false);
+  const [changeDepotsOpen, setChangeDepotsOpen] = useState(false);
   const statusCfg = getStatusConfig(campaign.status, {
     isChildClaim: !!campaign.parent_campaign_id,
   });
@@ -3498,6 +3607,9 @@ export function CampaignDetailClient({
   // Klaim turunan: baris SKP milik satu akun distributor di bawah SKP induk.
   const isNationalChild = !!campaign.parent_campaign_id;
   const isAdminOrSuperadmin = userRole === "admin" || userRole === "superadmin";
+  // Server memeriksa ulang peran dan kecocokan depo (migrasi 101).
+  const canChangeDepots =
+    isAdminOrSuperadmin && !!campaign.distributor_id && !!attachedDepots && !!correctionDepots;
   const canMakeNational =
     isAdminOrSuperadmin && !isNational && !isNationalChild && campaign.status === "approved";
 
@@ -4405,7 +4517,24 @@ export function CampaignDetailClient({
           {campaign.distributor_id && (
             <DetailRow
               label="Depo"
-              value={attachedDepots && campaignDepotLabel(attachedDepots.map((d) => d.name))}
+              value={
+                attachedDepots && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span>{campaignDepotLabel(attachedDepots.map((d) => d.name))}</span>
+                    {canChangeDepots && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setChangeDepotsOpen(true)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Ubah Depo
+                      </Button>
+                    )}
+                  </div>
+                )
+              }
             />
           )}
           {isNationalChild && (
@@ -4603,6 +4732,22 @@ export function CampaignDetailClient({
 
       {/* Claim history */}
       {claimEvents.length > 0 && <ClaimHistorySection events={claimEvents} />}
+
+      {depotChanges.length > 0 && <DepotChangesSection changes={depotChanges} />}
+
+      {canChangeDepots && changeDepotsOpen && (
+        <ChangeDepotsDialog
+          campaignId={campaign.id}
+          options={depotOptionsForCampaign(
+            correctionDepots,
+            campaign.distributor_id!,
+            campaign.region_id,
+            attachedDepots
+          )}
+          attachedIds={attachedDepots.map((d) => d.id)}
+          onClose={() => setChangeDepotsOpen(false)}
+        />
+      )}
 
       {(canMakeNational || canUnmakeNational) && nationalDialog && (
         <NationalToggleDialog

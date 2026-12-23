@@ -6,6 +6,7 @@ import {
   attachedDepotsFromRows,
   CAMPAIGN_DEPOTS_SELECT,
   type CampaignDepotJoin,
+  type DepotListRow,
 } from "@/lib/distributor-depots";
 import { computeAARemainingBudget } from "@/lib/campaign-status";
 import {
@@ -40,7 +41,7 @@ import {
   type CycleRealization,
 } from "@/lib/claim-flow-route";
 import { CampaignDetailClient, type ChildOwnerOption } from "./campaign-detail-client";
-import type { CampaignRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
+import type { CampaignRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
 export type ClaimDocumentFile = {
   id: string;
@@ -233,6 +234,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: receiptsRaw },
     { data: claimEventsRaw },
     { data: depotsRaw },
+    { data: depotChangesRaw },
   ] = await Promise.all([
     supabase
       .from("users")
@@ -292,6 +294,12 @@ export default async function CampaignDetailPage({ params }: Props) {
       .from("campaign_depots")
       .select(CAMPAIGN_DEPOTS_SELECT)
       .eq("campaign_id", id),
+    // Catatan "Ubah Depo": RLS mengikuti hak baca SKP (migrasi 101).
+    supabase
+      .from("campaign_depot_changes")
+      .select("*, actor:users!campaign_depot_changes_actor_id_fkey(full_name)")
+      .eq("campaign_id", id)
+      .order("created_at", { ascending: false }),
   ]);
 
   const userRole = (userProfile?.role ?? "user") as UserRole;
@@ -561,6 +569,24 @@ export default async function CampaignDetailPage({ params }: Props) {
         full_name: u.full_name,
         hasOpenClaim: ownersWithOpenClaim.has(u.id),
       }));
+  }
+
+  // "Ubah Depo" (Isian Depo Fase 8): pilihan depo untuk admin/superadmin pada
+  // SKP yang punya distributor. null = tombol tidak ditampilkan, termasuk bila
+  // depo SKP gagal dibaca, supaya tidak tersimpan kosong tanpa terlihat.
+  let correctionDepots: DepotListRow[] | null = null;
+  if (
+    (userRole === "admin" || userRole === "superadmin") &&
+    campaign.distributor_id &&
+    attachedDepots
+  ) {
+    const { data } = await supabase
+      .from("distributor_depots")
+      .select("id, distributor_id, region_id, name, is_active")
+      .eq("distributor_id", campaign.distributor_id)
+      .eq("region_id", campaign.region_id)
+      .eq("is_active", true);
+    correctionDepots = data;
   }
 
   // Claim checklist data. "user" is included from Phase 2 onward so the SKP
@@ -905,6 +931,10 @@ export default async function CampaignDetailPage({ params }: Props) {
     <CampaignDetailClient
       campaign={campaign}
       attachedDepots={attachedDepots}
+      correctionDepots={correctionDepots}
+      depotChanges={(depotChangesRaw ?? []) as unknown as (CampaignDepotChangeRow & {
+        actor: { full_name: string } | null;
+      })[]}
       files={files}
       approvalHistory={approvalHistory}
       realizations={realizations}

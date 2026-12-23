@@ -12,6 +12,7 @@ import {
   submitCampaignAction,
   createDistributorReceiptAction,
   getCampaignEditDataAction,
+  changeCampaignDepotsAction,
 } from "./campaigns";
 import { createClient } from "@/lib/supabase/server";
 
@@ -731,5 +732,72 @@ describe("getCampaignEditDataAction", () => {
   it("gagal membaca depo = error, bukan daftar kosong", async () => {
     setupEditData({ data: null, error: { message: "putus" } });
     expect(await getCampaignEditDataAction(uuid)).toEqual({ error: "putus" });
+  });
+});
+
+// -------------------------------------------------------
+// "Ubah Depo" oleh admin (Isian Depo Fase 8). Pencatatannya sendiri terjadi di
+// fungsi database change_campaign_depots (supabase/tests/101).
+// -------------------------------------------------------
+
+describe("changeCampaignDepotsAction", () => {
+  const depotId = "22222222-2222-4222-8222-222222222222";
+
+  function setupChange(
+    role: string,
+    result: { data: boolean | null; error: { code?: string; message: string } | null }
+  ) {
+    const rpc = vi.fn().mockResolvedValue(result);
+    const from = vi.fn().mockImplementation((table: string) => {
+      if (table === "users") return makeQueryChain({ role, is_active: true });
+      throw new Error(`Tabel tak terduga: ${table}`);
+    });
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue({
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from,
+      rpc,
+    });
+    return { rpc };
+  }
+
+  it.each(["user", "manager", "finance", "distributor"])(
+    "role %s ditolak tanpa menyentuh database",
+    async (role) => {
+      const { rpc } = setupChange(role, { data: true, error: null });
+      expect(await changeCampaignDepotsAction(uuid, [depotId])).toEqual({
+        error: "Hanya admin yang dapat mengubah depo SKP",
+      });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["admin", "superadmin"])(
+    "%s: depo dan catatannya ditulis lewat satu panggilan database",
+    async (role) => {
+      const { rpc } = setupChange(role, { data: true, error: null });
+      expect(await changeCampaignDepotsAction(uuid, [depotId])).toEqual({ changed: true });
+      expect(rpc.mock.calls).toEqual([
+        ["change_campaign_depots", { p_campaign_id: uuid, p_depot_ids: [depotId] }],
+      ]);
+    }
+  );
+
+  it("tanpa perubahan: dilaporkan tidak berubah; daftar kosong tetap dikirim", async () => {
+    const { rpc } = setupChange("admin", { data: false, error: null });
+    expect(await changeCampaignDepotsAction(uuid, [])).toEqual({ changed: false });
+    expect(rpc).toHaveBeenCalledWith("change_campaign_depots", {
+      p_campaign_id: uuid,
+      p_depot_ids: [],
+    });
+  });
+
+  it("id tidak valid ditolak; penolakan database diteruskan", async () => {
+    const bad = setupChange("admin", { data: true, error: null });
+    expect(await changeCampaignDepotsAction(uuid, ["x"])).toEqual({ error: "Depo tidak valid" });
+    expect(bad.rpc).not.toHaveBeenCalled();
+
+    const message = 'Depo "Bogor" sudah dinonaktifkan. Lepas centangnya atau pilih depo lain.';
+    setupChange("admin", { data: null, error: { message } });
+    expect(await changeCampaignDepotsAction(uuid, [depotId])).toEqual({ error: message });
   });
 });

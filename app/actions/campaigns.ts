@@ -575,3 +575,47 @@ export async function getCampaignEditDataAction(
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }
 }
+
+// ============================================================
+// UBAH DEPO (admin/superadmin, status SKP apa pun — Isian Depo Fase 8)
+// ============================================================
+
+export type ChangeCampaignDepotsResult = { error?: string; changed?: boolean };
+
+/**
+ * Mengganti depo SKP tanpa mengubah status, approval, atau mengirim notifikasi.
+ * Depo dan catatan perubahannya ditulis satu fungsi database (migrasi 101),
+ * yang juga memeriksa ulang peran pemanggil; `changed: false` = daftar sama,
+ * tidak dicatat.
+ */
+export async function changeCampaignDepotsAction(
+  campaignId: string,
+  depotIds: string[]
+): Promise<ChangeCampaignDepotsResult> {
+  try {
+    const { supabase, profile } = await requireActiveUser();
+    if (profile.role !== "admin" && profile.role !== "superadmin") {
+      return { error: "Hanya admin yang dapat mengubah depo SKP" };
+    }
+
+    const parsed = z
+      .object({
+        campaignId: z.string().uuid("SKP tidak valid"),
+        depotIds: z.array(z.string().uuid("Depo tidak valid")),
+      })
+      .safeParse({ campaignId, depotIds });
+    if (!parsed.success) return { error: parsed.error.issues[0].message };
+
+    const { data, error } = await supabase.rpc("change_campaign_depots", {
+      p_campaign_id: parsed.data.campaignId,
+      p_depot_ids: parsed.data.depotIds,
+    });
+    if (error) return { error: error.message };
+
+    revalidatePath("/campaigns");
+    revalidatePath(`/campaigns/${campaignId}`);
+    return { changed: data === true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
