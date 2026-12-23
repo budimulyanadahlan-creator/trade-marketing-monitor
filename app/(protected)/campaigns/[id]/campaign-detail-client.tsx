@@ -3775,6 +3775,7 @@ export function CampaignDetailClient({
     action_approval_id: campaign.action_approval_id ?? "",
     vendor_id: campaign.vendor_id ?? "",
     distributor_id: campaign.distributor_id ?? "",
+    store_id: campaign.store_id ?? "",
     objective: campaign.objective ?? "",
     mechanism: campaign.mechanism ?? "",
     avg_sales_3months: campaign.avg_sales_3months ? String(campaign.avg_sales_3months) : "",
