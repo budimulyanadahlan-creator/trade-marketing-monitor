@@ -127,6 +127,7 @@ describe("buildNationalClaimSheetRows", () => {
       claim_amount: 2_400_000,
       actual_spent: 2_500_000,
       distributor: { name: "Bintang Indo Raya" },
+      campaign_depots: [{ depot: { name: "Depo Malang" } }, { depot: { name: "Depo Bali" } }],
       region: { name: "East Java & Bali" },
       owner_name: "Cabang Surabaya",
     },
@@ -138,6 +139,7 @@ describe("buildNationalClaimSheetRows", () => {
       claim_amount: null,
       actual_spent: 0,
       distributor: { name: "Esham Dima" },
+      campaign_depots: [],
       region: { name: "West & Central Java" },
       owner_name: "Cabang Bandung",
     },
@@ -152,6 +154,7 @@ describe("buildNationalClaimSheetRows", () => {
       "No. SKP Induk": "0049/WWI/11/2026",
       "No. Surat": "005/NSM/WWI/XI",
       Perusahaan: "Esham Dima",
+      Depo: "",
       Akun: "Cabang Bandung",
       Region: "West & Central Java",
       "No. Klaim": "0049/WWI/11/2026-K01",
@@ -159,6 +162,7 @@ describe("buildNationalClaimSheetRows", () => {
       "Realisasi (IDR)": 0,
       Status: "Disetujui",
     });
+    expect(rows[1].Depo).toBe("Depo Bali, Depo Malang");
     expect(rows[1]["Nominal Klaim (IDR)"]).toBe(2_400_000);
     expect(rows[1]["Realisasi (IDR)"]).toBe(2_500_000);
     expect(rows[1].Status).toBe("Paid");

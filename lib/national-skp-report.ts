@@ -17,6 +17,8 @@
  * Murni, tanpa I/O.
  */
 
+import { depotExportText } from "@/lib/distributor-depots";
+
 /** Baris laporan tanpa klaim turunan SKP nasional. */
 export function withoutNationalChildren<T extends { parent_campaign_id?: string | null }>(
   rows: T[]
@@ -68,6 +70,7 @@ export const NATIONAL_CLAIM_SHEET_HEADERS = [
   "No. SKP Induk",
   "No. Surat",
   "Perusahaan",
+  "Depo",
   "Akun",
   "Region",
   "No. Klaim",
@@ -81,6 +84,7 @@ export const NATIONAL_CLAIM_SHEET_COL_WIDTHS = [
   { wch: 20 },
   { wch: 24 },
   { wch: 24 },
+  { wch: 25 }, // Depo
   { wch: 24 },
   { wch: 20 },
   { wch: 24 },
@@ -97,6 +101,7 @@ export type NationalClaimSheetChild = {
   claim_amount: number | null;
   actual_spent: number | null;
   distributor: { name: string } | null;
+  campaign_depots: { depot: { name: string } | null }[];
   region: { name: string } | null;
   owner_name: string | null;
 };
@@ -134,6 +139,7 @@ export function buildNationalClaimSheetRows(
         "No. SKP Induk": parent.skp_number ?? "—",
         "No. Surat": parent.reference_number ?? "",
         Perusahaan: c.distributor?.name ?? "",
+        Depo: depotExportText(c.campaign_depots),
         Akun: c.owner_name ?? "",
         Region: c.region?.name ?? "",
         "No. Klaim": c.skp_number ?? "—",

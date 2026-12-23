@@ -73,6 +73,7 @@ const NATIONAL_CHILD_SELECT = `
   id, parent_campaign_id, skp_number, child_seq, status, claim_amount, actual_spent,
   claim_owner_id,
   distributor:distributors(name),
+  campaign_depots(depot:distributor_depots(name)),
   region:regions(name),
   realizations(invoice_number, amount, realization_date)
 `;
@@ -87,6 +88,7 @@ type NationalChildRow = {
   actual_spent: number | null;
   claim_owner_id: string | null;
   distributor: JoinedName;
+  campaign_depots: { depot: JoinedName }[];
   region: JoinedName;
   realizations: RealizationEntry[] | null;
 };

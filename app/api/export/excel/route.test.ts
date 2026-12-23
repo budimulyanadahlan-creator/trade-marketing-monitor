@@ -273,6 +273,7 @@ describe("GET /api/export/excel — SKP nasional", () => {
       actual_spent: 2_500_000,
       claim_owner_id: "u2",
       distributor: { name: "Bintang Indo Raya" },
+      campaign_depots: [{ depot: { name: "Depo Surabaya" } }],
       region: { name: "East Java & Bali" },
       realizations: [
         { invoice_number: "INV-B", amount: 2_000_000, realization_date: "2026-11-02" },
@@ -289,6 +290,7 @@ describe("GET /api/export/excel — SKP nasional", () => {
       actual_spent: 1_000_000,
       claim_owner_id: "u1",
       distributor: { name: "Esham Dima" },
+      campaign_depots: [],
       region: { name: "West & Central Java" },
       realizations: [{ invoice_number: "INV-A", amount: 1_000_000, realization_date: "2026-10-20" }],
     },
@@ -332,6 +334,9 @@ describe("GET /api/export/excel — SKP nasional", () => {
     expect(mainChain.is).toHaveBeenCalledWith("parent_campaign_id", null);
     expect(adminClient.from).toHaveBeenCalledWith("campaigns");
     expect(childChain.in).toHaveBeenCalledWith("parent_campaign_id", ["p1"]);
+    expect(childChain.select).toHaveBeenCalledWith(
+      expect.stringContaining("campaign_depots(depot:distributor_depots(name))")
+    );
 
     expect(wb.SheetNames).toEqual(["Rekap SKP", "Klaim Nasional"]);
     const rows = sheet("Rekap SKP");
@@ -355,6 +360,7 @@ describe("GET /api/export/excel — SKP nasional", () => {
       "No. SKP Induk": "0049/WWI/11/2026",
       "No. Surat": "005/NSM/WWI/XI",
       Perusahaan: "Esham Dima",
+      Depo: "",
       Akun: "Cabang Bandung",
       Region: "West & Central Java",
       "No. Klaim": "0049/WWI/11/2026-K01",
@@ -362,6 +368,7 @@ describe("GET /api/export/excel — SKP nasional", () => {
       Status: "Berjalan",
     });
     expect(rows[1]).toMatchObject({
+      Depo: "Depo Surabaya",
       Akun: "Cabang Surabaya",
       "No. Klaim": "0049/WWI/11/2026-K02",
       "Nominal Klaim (IDR)": 2_400_000,
