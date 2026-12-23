@@ -95,6 +95,11 @@ export function joinDepotNames(names: string[]): string {
   return [...names].sort(compareNames).join(", ");
 }
 
+/** Isi kolom Depo di export Excel SKP; sel kosong bila SKP tidak memilih depo. */
+export function depotExportText(rows: { depot: { name: string } | null }[]): string {
+  return joinDepotNames(rows.flatMap((r) => (r.depot ? [r.depot.name] : [])));
+}
+
 /** Teks baris Depo di detail SKP; tanpa depo = berlaku untuk semua depo. */
 export function campaignDepotLabel(names: string[]): string {
   return joinDepotNames(names) || "Semua depo";

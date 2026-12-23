@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { depotExportText } from "@/lib/distributor-depots";
 import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import {
@@ -62,6 +63,7 @@ const CAMPAIGN_SELECT = `
   action_approval:action_approvals(name),
   vendor:vendors(name),
   distributor:distributors(name),
+  campaign_depots(depot:distributor_depots(name)),
   realizations(invoice_number, amount, realization_date)
 `;
 
@@ -120,6 +122,7 @@ type CampaignRow = {
   action_approval: JoinedName;
   vendor: JoinedName;
   distributor: JoinedName;
+  campaign_depots: { depot: JoinedName }[];
   realizations: RealizationEntry[];
 };
 
@@ -282,6 +285,7 @@ export async function GET(request: NextRequest) {
         "Kode Akun": c.promotion_category?.account_code ?? "",
         "ID Store": c.store_id ?? "",
         Distributor: c.distributor?.name ?? "",
+        Depo: depotExportText(c.campaign_depots),
         "Budget (IDR)": c.requested_budget,
         "Sales Projection (IDR)": c.sales_projection,
         "Realisasi (IDR)": c.actual_spent,
@@ -309,6 +313,7 @@ export async function GET(request: NextRequest) {
       { wch: 12 }, // Kode Akun
       { wch: 15 }, // ID Store
       { wch: 20 }, // Distributor
+      { wch: 25 }, // Depo
       { wch: 18 }, // Budget
       { wch: 20 }, // Sales Projection
       { wch: 18 }, // Realisasi
@@ -346,6 +351,7 @@ export async function GET(request: NextRequest) {
         "Action Approval (AA)": c.action_approval?.name ?? "",
         Vendor: c.vendor?.name ?? "",
         Distributor: c.distributor?.name ?? "",
+        Depo: depotExportText(c.campaign_depots),
         Objective: c.objective ?? "",
         Mekanisme: c.mechanism ?? "",
         "Budget (IDR)": c.requested_budget,
@@ -368,6 +374,7 @@ export async function GET(request: NextRequest) {
       { wch: 30 }, { wch: 15 }, { wch: 20 }, { wch: 15 }, { wch: 8 },
       { wch: 20 }, { wch: 12 }, { wch: 15 }, { wch: 25 }, { wch: 20 },
       { wch: 20 }, // Distributor
+      { wch: 25 }, // Depo
       { wch: 30 }, { wch: 30 }, { wch: 18 }, { wch: 18 }, { wch: 12 },
       { wch: 18 }, { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
       { wch: 14 }, { wch: 14 }, { wch: 10 }, { wch: 35 }, { wch: 14 },

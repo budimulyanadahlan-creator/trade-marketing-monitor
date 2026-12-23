@@ -7,6 +7,7 @@ import {
   depotsOfDistributor,
   mergeDepotForm,
   campaignDepotFilterOptions,
+  depotExportText,
   depotsByCampaign,
   filterCampaignsByDepot,
   joinDepotNames,
@@ -120,6 +121,18 @@ describe("campaignDepotLabel", () => {
   it("nama dipisah koma urut nama, atau Semua depo bila kosong", () => {
     expect(campaignDepotLabel(["Depo Siantar", "depo Medan"])).toBe("depo Medan, Depo Siantar");
     expect(campaignDepotLabel([])).toBe("Semua depo");
+  });
+});
+
+describe("depotExportText", () => {
+  it("nama urut nama, dipisah koma dan spasi", () => {
+    expect(
+      depotExportText([{ depot: { name: "Depo Siantar" } }, { depot: null }, { depot: { name: "Depo Medan" } }])
+    ).toBe("Depo Medan, Depo Siantar");
+  });
+
+  it("kosong bila SKP tidak memilih depo", () => {
+    expect(depotExportText([])).toBe("");
   });
 });
 

@@ -74,6 +74,7 @@ function baseCampaign(overrides: Partial<Record<string, unknown>> = {}) {
     action_approval: null,
     vendor: null,
     distributor: null,
+    campaign_depots: [],
     realizations: [],
     ...overrides,
   };
@@ -135,6 +136,68 @@ describe("GET /api/export/excel — Distributor", () => {
     const rows = await extractRows([baseCampaign()]);
 
     expect(rows[0]["Distributor"]).toBe("");
+  });
+});
+
+describe("GET /api/export/excel — Depo", () => {
+  const depotRow = (name: string) => ({ depot: { name } });
+  const withDepots = baseCampaign({
+    id: "c1",
+    distributor: { name: "PT A" },
+    objective: "Objektif",
+    requested_budget: 500_000,
+    campaign_depots: [depotRow("Depo Siantar"), depotRow("Depo Medan")],
+  });
+  const withoutDepots = baseCampaign({
+    id: "c2",
+    distributor: { name: "PT A" },
+    campaign_depots: [],
+  });
+
+  async function exportSheet(role: string, campaigns: unknown[]) {
+    const { campaignsChain } = setupMocks(campaigns, role);
+    const res = await GET(new NextRequest("http://localhost/api/export/excel"));
+    const wb = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: "buffer" });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    return { campaignsChain, rows: XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet) };
+  }
+
+  it.each([
+    ["admin", "Objective"],
+    ["distributor", "Budget (IDR)"],
+  ])("%s: kolom Depo tepat setelah Distributor, kolom lain tetap", async (role, nextColumn) => {
+    const { campaignsChain, rows } = await exportSheet(role, [withDepots, withoutDepots]);
+
+    const headers = Object.keys(rows[0]);
+    const at = headers.indexOf("Distributor");
+    expect(headers.slice(at, at + 3)).toEqual(["Distributor", "Depo", nextColumn]);
+    expect(rows[0]["Depo"]).toBe("Depo Medan, Depo Siantar");
+    expect(rows[1]["Depo"]).toBe("");
+    expect(rows[0]["Distributor"]).toBe("PT A");
+    expect(rows[0]["Budget (IDR)"]).toBe(500_000);
+    // Depo dibaca bersama SKP-nya lewat klien pengguna (RLS).
+    expect(campaignsChain.select).toHaveBeenCalledWith(
+      expect.stringContaining("campaign_depots(depot:distributor_depots(name))")
+    );
+  });
+
+  it("memuat depo untuk semua baris pada lebih dari 1.000 SKP", async () => {
+    const all = Array.from({ length: 1001 }, (_, i) =>
+      baseCampaign({ id: `c${i}`, campaign_depots: [depotRow(`Depo ${i}`)] })
+    );
+    const { campaignsChain } = setupMocks([]);
+    let page: unknown[] = [];
+    campaignsChain.range = vi.fn().mockImplementation((from: number, to: number) => {
+      page = all.slice(from, to + 1);
+      return campaignsChain;
+    });
+    campaignsChain.then = (resolve: (v: { data: unknown; error: null }) => void) =>
+      resolve({ data: page, error: null });
+
+    const res = await GET(new NextRequest("http://localhost/api/export/excel"));
+    const wb = XLSX.read(Buffer.from(await res.arrayBuffer()), { type: "buffer" });
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets["Rekap SKP"]);
+    expect(rows.map((r) => r["Depo"])).toEqual(all.map((_, i) => `Depo ${i}`));
   });
 });
 
