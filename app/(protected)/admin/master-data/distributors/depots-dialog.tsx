@@ -1,7 +1,11 @@
 "use client";
 
 import { useMemo, useState, useTransition } from "react";
-import { addDistributorDepotAction } from "@/app/actions/master-data";
+import {
+  addDistributorDepotAction,
+  renameDistributorDepotAction,
+  setDistributorDepotActiveAction,
+} from "@/app/actions/master-data";
 import {
   Table,
   TableBody,
@@ -23,7 +27,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { AlertCircle, Loader2, Plus, Warehouse } from "lucide-react";
+import { AlertCircle, Loader2, Pencil, Plus, Warehouse } from "lucide-react";
 import { toast } from "sonner";
 import {
   depotRegionOptions,
@@ -114,6 +118,103 @@ function AddDepotForm({
   );
 }
 
+function DepotRow({ depot }: { depot: DepotListRow & { region_name: string } }) {
+  // null = tidak sedang mengganti nama.
+  const [draftName, setDraftName] = useState<string | null>(null);
+  const [isPending, startTransition] = useTransition();
+
+  function handleRename(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (draftName === null) return;
+    if (draftName.trim() === depot.name) {
+      setDraftName(null);
+      return;
+    }
+    startTransition(async () => {
+      const result = await renameDistributorDepotAction(depot.id, draftName);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      setDraftName(null);
+      toast.success("Nama depo diperbarui");
+    });
+  }
+
+  function handleToggle() {
+    startTransition(async () => {
+      const result = await setDistributorDepotActiveAction(depot.id, !depot.is_active);
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success(depot.is_active ? "Depo dinonaktifkan" : "Depo diaktifkan");
+    });
+  }
+
+  return (
+    <TableRow>
+      <TableCell className="font-medium">
+        {draftName === null ? (
+          depot.name
+        ) : (
+          <form onSubmit={handleRename} className="flex items-center gap-2">
+            <Input
+              aria-label={`Nama baru untuk ${depot.name}`}
+              value={draftName}
+              onChange={(e) => setDraftName(e.target.value)}
+              required
+              autoFocus
+              disabled={isPending}
+            />
+            <Button type="submit" size="sm" disabled={isPending}>
+              Simpan
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDraftName(null)}
+              disabled={isPending}
+            >
+              Batal
+            </Button>
+          </form>
+        )}
+      </TableCell>
+      <TableCell className="text-slate-400">{depot.region_name}</TableCell>
+      <TableCell>
+        <Badge variant={depot.is_active ? "default" : "outline"}>
+          {depot.is_active ? "Aktif" : "Nonaktif"}
+        </Badge>
+      </TableCell>
+      <TableCell className="text-right">
+        {draftName === null && (
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setDraftName(depot.name)}
+              disabled={isPending}
+            >
+              <Pencil className="h-3 w-3" />
+              Ganti Nama
+            </Button>
+            <Button
+              variant={depot.is_active ? "destructive" : "outline"}
+              size="sm"
+              onClick={handleToggle}
+              disabled={isPending}
+            >
+              {depot.is_active ? "Nonaktifkan" : "Aktifkan"}
+            </Button>
+          </div>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+}
+
 export function DepotsDialog({
   distributor,
   depots,
@@ -136,11 +237,12 @@ export function DepotsDialog({
           Depo
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-w-3xl">
         <DialogHeader>
           <DialogTitle>Depo {distributor.name}</DialogTitle>
           <DialogDescription>
-            Cabang/gudang milik perusahaan ini. Region tidak bisa diubah setelah depo dibuat.
+            Cabang/gudang milik perusahaan ini. Region tidak bisa diubah setelah depo
+            dibuat; bila salah, nonaktifkan lalu tambah depo baru.
           </DialogDescription>
         </DialogHeader>
 
@@ -153,24 +255,15 @@ export function DepotsDialog({
                 <TableHead>Nama Depo</TableHead>
                 <TableHead>Region</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead className="text-right">Aksi</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {rows.length > 0 ? (
-                rows.map((depot) => (
-                  <TableRow key={depot.id}>
-                    <TableCell className="font-medium">{depot.name}</TableCell>
-                    <TableCell className="text-slate-400">{depot.region_name}</TableCell>
-                    <TableCell>
-                      <Badge variant={depot.is_active ? "default" : "outline"}>
-                        {depot.is_active ? "Aktif" : "Nonaktif"}
-                      </Badge>
-                    </TableCell>
-                  </TableRow>
-                ))
+                rows.map((depot) => <DepotRow key={depot.id} depot={depot} />)
               ) : (
                 <TableRow>
-                  <TableCell colSpan={3} className="py-8 text-center text-slate-500">
+                  <TableCell colSpan={4} className="py-8 text-center text-slate-500">
                     Belum ada depo untuk distributor ini.
                   </TableCell>
                 </TableRow>

@@ -761,6 +761,9 @@ const distributorDepotSchema = z.object({
 
 export type AddDistributorDepotState = { error?: string; success?: boolean };
 
+const DUPLICATE_DEPOT_MESSAGE =
+  "Depo dengan nama ini sudah ada untuk distributor dan region tersebut (termasuk yang nonaktif).";
+
 export async function addDistributorDepotAction(
   formData: FormData
 ): Promise<AddDistributorDepotState> {
@@ -788,16 +791,70 @@ export async function addDistributorDepotAction(
     const { error } = await supabase.from("distributor_depots").insert(parsed.data);
     if (error) {
       if (error.code === "23505") {
-        return {
-          error:
-            "Depo dengan nama ini sudah ada untuk distributor dan region tersebut (termasuk yang nonaktif).",
-        };
+        return { error: DUPLICATE_DEPOT_MESSAGE };
       }
       return { error: error.message };
     }
 
     revalidatePath("/admin/master-data/distributors");
     return { success: true };
+  } catch {
+    return { error: "Anda tidak memiliki akses." };
+  }
+}
+
+const depotIdSchema = z.string().uuid("Depo tidak valid");
+
+/** Hanya nama dan status; distributor dan region depo terkunci sejak dibuat (migrasi 098). */
+async function updateDepot(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  id: string,
+  changes: { name: string } | { is_active: boolean }
+): Promise<{ error?: string; success?: boolean }> {
+  // select(): update yang disaring RLS atau id yang tidak ada tidak menghasilkan error.
+  const { data, error } = await supabase
+    .from("distributor_depots")
+    .update(changes)
+    .eq("id", id)
+    .select("id");
+  if (error) {
+    return { error: error.code === "23505" ? DUPLICATE_DEPOT_MESSAGE : error.message };
+  }
+  if (!data?.length) return { error: "Depo tidak ditemukan." };
+
+  revalidatePath("/admin/master-data/distributors");
+  return { success: true };
+}
+
+export async function renameDistributorDepotAction(
+  id: string,
+  name: string
+): Promise<{ error?: string; success?: boolean }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const parsed = z
+      .object({ id: depotIdSchema, name: distributorDepotSchema.shape.name })
+      .safeParse({ id, name });
+    if (!parsed.success) {
+      return { error: parsed.error.issues[0]?.message ?? "Input tidak valid" };
+    }
+    return await updateDepot(supabase, parsed.data.id, { name: parsed.data.name });
+  } catch {
+    return { error: "Anda tidak memiliki akses." };
+  }
+}
+
+export async function setDistributorDepotActiveAction(
+  id: string,
+  isActive: boolean
+): Promise<{ error?: string; success?: boolean }> {
+  try {
+    const { supabase } = await requireAdmin();
+    const parsed = z.object({ id: depotIdSchema, isActive: z.boolean() }).safeParse({ id, isActive });
+    if (!parsed.success) {
+      return { error: parsed.error.issues[0]?.message ?? "Input tidak valid" };
+    }
+    return await updateDepot(supabase, parsed.data.id, { is_active: parsed.data.isActive });
   } catch {
     return { error: "Anda tidak memiliki akses." };
   }

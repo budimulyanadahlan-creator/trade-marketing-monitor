@@ -2,11 +2,17 @@ import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const addDepot = vi.fn();
+const renameDepot = vi.fn();
+const setDepotActive = vi.fn();
+const toastError = vi.fn();
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: (m: string) => toastError(m) } }));
 vi.mock("@/app/actions/master-data", () => ({
   saveDistributorAction: vi.fn(),
   toggleDistributorActiveAction: vi.fn(),
   deleteDistributorAction: vi.fn(),
   addDistributorDepotAction: (fd: FormData) => addDepot(fd),
+  renameDistributorDepotAction: (id: string, name: string) => renameDepot(id, name),
+  setDistributorDepotActiveAction: (id: string, isActive: boolean) => setDepotActive(id, isActive),
 }));
 
 const { DistributorsTable } = await import("./distributors-table");
@@ -26,7 +32,7 @@ const depots = [
   { id: "d3", distributor_id: "anak", region_id: "r1", name: "Depo Cirebon", is_active: true },
 ];
 
-beforeEach(() => addDepot.mockReset());
+beforeEach(() => [addDepot, renameDepot, setDepotActive, toastError].forEach((m) => m.mockReset()));
 afterEach(() => cleanup());
 
 function openDepots(company: string) {
@@ -71,5 +77,37 @@ describe("DistributorsTable — depo", () => {
     fireEvent.click(screen.getByRole("button", { name: "Tambah" }));
     await waitFor(() => expect(name.value).toBe(""));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  function depotRow(name: string) {
+    return within(within(screen.getByRole("dialog")).getByText(name).closest("tr")!);
+  }
+
+  it("mengganti nama depo, dan mempertahankan isian bila ditolak", async () => {
+    renameDepot.mockResolvedValueOnce({ error: "Nama ganda" }).mockResolvedValueOnce({ success: true });
+    openDepots("PT Induk");
+    fireEvent.click(depotRow("Depo Bogor").getByRole("button", { name: "Ganti Nama" }));
+    const input = screen.getByLabelText("Nama baru untuk Depo Bogor") as HTMLInputElement;
+    expect(input.value).toBe("Depo Bogor");
+    fireEvent.change(input, { target: { value: "Depo Bogor Kota" } });
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Nama ganda"));
+    expect(renameDepot).toHaveBeenCalledWith("d1", "Depo Bogor Kota");
+    expect(input.value).toBe("Depo Bogor Kota");
+
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Simpan" }));
+    await waitFor(() => expect(screen.queryByLabelText("Nama baru untuk Depo Bogor")).toBeNull());
+  });
+
+  it("menonaktifkan depo aktif dan mengaktifkan depo nonaktif, tanpa tombol hapus", async () => {
+    setDepotActive.mockResolvedValue({ success: true });
+    openDepots("PT Induk");
+    fireEvent.click(depotRow("Depo Bogor").getByRole("button", { name: "Nonaktifkan" }));
+    await waitFor(() => expect(setDepotActive).toHaveBeenCalledWith("d1", false));
+    fireEvent.click(depotRow("Depo Bandung").getByRole("button", { name: "Aktifkan" }));
+    await waitFor(() => expect(setDepotActive).toHaveBeenCalledWith("d2", true));
+    expect(within(screen.getByRole("dialog")).queryByRole("button", { name: /hapus/i })).toBeNull();
   });
 });
