@@ -44,14 +44,19 @@ export function depotRegionOptions(regions: DepotRegion[]): DepotRegion[] {
   return regions.filter(isDepotRegion).sort((a, b) => compareNames(a.name, b.name));
 }
 
-/** Pilihan depo di form SKP: depo aktif milik persis distributor + region SKP. */
+/**
+ * Pilihan depo di form SKP: depo aktif milik persis distributor + region SKP,
+ * ditambah depo yang sudah terpasang di SKP itu (`attached`) walau nonaktif.
+ */
 export function depotOptionsForCampaign(
   depots: DepotListRow[],
   distributorId: string,
-  regionId: string
+  regionId: string,
+  attached: DepotListRow[] = []
 ): DepotListRow[] {
-  return depots
-    .filter((d) => d.is_active && d.distributor_id === distributorId && d.region_id === regionId)
+  const attachedIds = new Set(attached.map((d) => d.id));
+  return [...depots.filter((d) => d.is_active && !attachedIds.has(d.id)), ...attached]
+    .filter((d) => d.distributor_id === distributorId && d.region_id === regionId)
     .sort((a, b) => compareNames(a.name, b.name));
 }
 
@@ -74,6 +79,15 @@ export function mergeDepotForm<T extends DepotFormScope>(prev: T, patch: Partial
     next.region_id !== prev.region_id ||
     next.is_national !== prev.is_national;
   return scopeChanged ? { ...next, depot_ids: [] } : next;
+}
+
+/** Kolom untuk membaca depo sebuah SKP dari campaign_depots. */
+export const CAMPAIGN_DEPOTS_SELECT =
+  "depot:distributor_depots(id, distributor_id, region_id, name, is_active)";
+export type CampaignDepotJoin = { depot: DepotListRow | null };
+
+export function attachedDepotsFromRows(rows: CampaignDepotJoin[]): DepotListRow[] {
+  return rows.flatMap((r) => (r.depot ? [r.depot] : []));
 }
 
 /** Teks baris Depo di detail SKP; tanpa depo = berlaku untuk semua depo. */

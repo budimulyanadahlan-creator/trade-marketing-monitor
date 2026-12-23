@@ -13,6 +13,12 @@ import {
   nationalReceiptError,
   type NationalFormColumns,
 } from "@/lib/national-skp";
+import {
+  attachedDepotsFromRows,
+  CAMPAIGN_DEPOTS_SELECT,
+  type CampaignDepotJoin,
+  type DepotListRow,
+} from "@/lib/distributor-depots";
 import { canEditCampaignDraft, NOT_EDITOR_ERROR } from "@/lib/campaign-edit-access";
 
 // Budget SKP asli terkecil di sistem (per Agustus 2026) adalah ~Rp168.000 —
@@ -529,30 +535,42 @@ export async function deleteCampaignAdminAction(
 }
 
 // ============================================================
-// GET SKP FILES (for pre-filling the Edit modal's file list — the
-// campaigns list query doesn't join campaign_files, so the Edit modal
-// otherwise always opens believing 0 files are attached)
+// GET EDIT DATA (SKP files and depots, for pre-filling the Edit modal — the
+// campaigns list query joins neither, so the modal would otherwise open
+// believing nothing is attached)
 // ============================================================
 
-export type GetCampaignSkpFilesResult = { error?: string; files?: CampaignFileRow[] };
+export type GetCampaignEditDataResult = {
+  error?: string;
+  files?: CampaignFileRow[];
+  /** Depo tersimpan, termasuk yang sudah nonaktif. */
+  depots?: DepotListRow[];
+};
 
-export async function getCampaignSkpFilesAction(
+export async function getCampaignEditDataAction(
   campaignId: string
-): Promise<GetCampaignSkpFilesResult> {
+): Promise<GetCampaignEditDataResult> {
   try {
     const { supabase } = await requireActiveUser();
 
     // document_type_id IS NULL — excludes claim documents, which belong to
     // a separate checklist and are never shown/edited from this wizard.
-    const { data, error } = await supabase
-      .from("campaign_files")
-      .select("*")
-      .eq("campaign_id", campaignId)
-      .is("document_type_id", null)
-      .order("uploaded_at");
+    const [files, depots] = await Promise.all([
+      supabase
+        .from("campaign_files")
+        .select("*")
+        .eq("campaign_id", campaignId)
+        .is("document_type_id", null)
+        .order("uploaded_at"),
+      supabase.from("campaign_depots").select(CAMPAIGN_DEPOTS_SELECT).eq("campaign_id", campaignId),
+    ]);
 
+    const error = files.error ?? depots.error;
     if (error) return { error: error.message };
-    return { files: (data ?? []) as CampaignFileRow[] };
+    return {
+      files: (files.data ?? []) as CampaignFileRow[],
+      depots: attachedDepotsFromRows(depots.data as unknown as CampaignDepotJoin[]),
+    };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }

@@ -64,6 +64,27 @@ describe("depotOptionsForCampaign", () => {
     expect(depotOptionsForCampaign(all, "", "r-jabar")).toEqual([]);
     expect(depotOptionsForCampaign(all, "induk", "")).toEqual([]);
   });
+
+  it("depo nonaktif hanya ditawarkan bila sudah terpasang di SKP itu", () => {
+    const off = (id: string, name: string, distributor_id = "induk") => ({
+      id,
+      distributor_id,
+      region_id: "r-jabar",
+      name,
+      is_active: false,
+    });
+    const master = [...all, off("6", "Depo Tutup"), off("7", "Depo Tutup Lain")];
+    const attached = [off("6", "Depo Tutup"), all.find((d) => d.id === "1")!];
+    expect(
+      depotOptionsForCampaign(master, "induk", "r-jabar", attached).map((d) => d.id)
+    ).toEqual(["5", "1", "6"]);
+    // Master di halaman hanya memuat depo aktif: yang terpasang tetap ikut.
+    expect(depotOptionsForCampaign([], "induk", "r-jabar", attached).map((d) => d.id)).toEqual([
+      "1",
+      "6",
+    ]);
+    expect(depotOptionsForCampaign(master, "anak", "r-jabar", attached)).toEqual([]);
+  });
 });
 
 describe("mergeDepotForm", () => {

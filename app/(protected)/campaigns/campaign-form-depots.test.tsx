@@ -1,12 +1,14 @@
+import type { ComponentProps } from "react";
 import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const saveDraft = vi.fn();
+const submit = vi.fn();
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock("@/app/actions/campaigns", () => ({
   saveDraftCampaignAction: (data: unknown) => saveDraft(data),
-  submitCampaignAction: vi.fn(),
+  submitCampaignAction: (data: unknown) => submit(data),
 }));
 vi.mock("@/app/actions/aa-budget", () => ({
   checkAABudgetExceededAction: vi.fn().mockResolvedValue({ exceeded: false }),
@@ -22,7 +24,10 @@ const depots = [
 
 const step1 = { name: "SKP", department_id: "dep", brand_id: "b", region_id: "r1" };
 
-async function openStep2(initialData: Record<string, unknown> = {}) {
+async function openStep2(
+  initialData: Record<string, unknown> = {},
+  props: Partial<ComponentProps<typeof CampaignFormModal>> = {}
+) {
   render(
     <CampaignFormModal
       open
@@ -45,6 +50,7 @@ async function openStep2(initialData: Record<string, unknown> = {}) {
       ]}
       depots={depots}
       canMarkNational
+      {...props}
     />
   );
   fireEvent.click(screen.getByText("Lanjut"));
@@ -54,7 +60,10 @@ async function openStep2(initialData: Record<string, unknown> = {}) {
 const pickDistributor = (value: string) =>
   fireEvent.change(document.getElementById("c-distributor")!, { target: { value } });
 
-beforeEach(() => saveDraft.mockReset().mockResolvedValue({ campaignId: "c1" }));
+beforeEach(() => {
+  saveDraft.mockReset().mockResolvedValue({ campaignId: "c1" });
+  submit.mockReset().mockResolvedValue({ success: true });
+});
 afterEach(cleanup);
 
 describe("isian Depo di form SKP", () => {
@@ -97,8 +106,69 @@ describe("isian Depo di form SKP", () => {
     expect(screen.queryByText("Kosong = berlaku untuk semua depo")).toBeNull();
   });
 
-  it("mengedit SKP yang ada: depo tidak tampil dan tidak dikirim (Fase 5)", async () => {
-    await openStep2({ id: "lama", distributor_id: "dist-a" });
+});
+
+describe("isian Depo saat mengedit SKP", () => {
+  const closed = {
+    id: "d9",
+    distributor_id: "dist-a",
+    region_id: "r1",
+    name: "Depo Tutup",
+    is_active: false,
+  };
+  const existing = { id: "lama", distributor_id: "dist-a" };
+  const checkedLabels = () =>
+    (screen.getAllByRole("checkbox") as HTMLInputElement[])
+      .filter((c) => c.checked)
+      .map((c) => c.closest("label")?.textContent);
+
+  it("depo tersimpan tampil tercentang, yang nonaktif bertanda dan tetap terkirim", async () => {
+    await openStep2(existing, { attachedDepots: [closed, depots[0]] });
+    expect(screen.getAllByRole("checkbox")).toHaveLength(3);
+    expect(checkedLabels()).toEqual(["Depo Siantar", "Depo Tutup (nonaktif)"]);
+
+    fireEvent.click(screen.getByLabelText("Depo Medan"));
+    fireEvent.click(screen.getByLabelText("Depo Siantar"));
+    fireEvent.click(screen.getByText("Simpan Draft"));
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    expect(saveDraft.mock.calls[0][0]).toMatchObject({ id: "lama", depot_ids: ["d9", "d2"] });
+  });
+
+  it("melepas semua centang mengirim daftar kosong", async () => {
+    await openStep2(existing, { attachedDepots: [depots[0]] });
+    fireEvent.click(screen.getByLabelText("Depo Siantar"));
+    fireEvent.click(screen.getByText("Simpan Draft"));
+    await waitFor(() => expect(saveDraft).toHaveBeenCalled());
+    expect(saveDraft.mock.calls[0][0]).toMatchObject({ depot_ids: [] });
+  });
+
+  it("Ajukan ulang mengirim depo tersimpan walau hanya isian lain yang diubah", async () => {
+    await openStep2(
+      {
+        ...existing,
+        channel_id: "ch",
+        promotion_category_id: "cat",
+        mechanism: "m",
+        start_date: "2026-12-01",
+        end_date: "2026-12-31",
+        requested_budget: "50000",
+      },
+      {
+        attachedDepots: [closed],
+        existingFiles: [{ id: "f", file_name: "skp.pdf" }] as unknown as ComponentProps<
+          typeof CampaignFormModal
+        >["existingFiles"],
+      }
+    );
+    fireEvent.change(screen.getByLabelText("Objective"), { target: { value: "baru" } });
+    fireEvent.click(screen.getByText("Lanjut"));
+    fireEvent.click(await screen.findByText("Ajukan SKP"));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0][0]).toMatchObject({ objective: "baru", depot_ids: ["d9"] });
+  });
+
+  it("depo SKP gagal dibaca: isian tidak tampil dan depo tidak dikirim", async () => {
+    await openStep2(existing, { attachedDepots: null });
     expect(screen.queryByText("Kosong = berlaku untuk semua depo")).toBeNull();
     fireEvent.click(screen.getByText("Simpan Draft"));
     await waitFor(() => expect(saveDraft).toHaveBeenCalled());

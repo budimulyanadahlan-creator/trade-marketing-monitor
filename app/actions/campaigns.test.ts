@@ -11,6 +11,7 @@ import {
   saveDraftCampaignAction,
   submitCampaignAction,
   createDistributorReceiptAction,
+  getCampaignEditDataAction,
 } from "./campaigns";
 import { createClient } from "@/lib/supabase/server";
 
@@ -692,5 +693,43 @@ describe("depo SKP", () => {
     expect((await saveDraftCampaignAction({ ...draft, id: uuid })).error).toContain(
       "di luar region Anda"
     );
+  });
+});
+
+describe("getCampaignEditDataAction", () => {
+  const depot = {
+    id: "d9",
+    distributor_id: "dist",
+    region_id: "reg",
+    name: "Depo Tutup",
+    is_active: false,
+  };
+
+  function setupEditData(depots: { data: unknown; error: { message: string } | null }) {
+    const from = vi.fn().mockImplementation((table: string) => {
+      if (table === "users") return makeQueryChain({ role: "user", is_active: true });
+      if (table === "campaign_files")
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          is: vi.fn().mockReturnThis(),
+          order: vi.fn().mockResolvedValue({ data: [{ id: "f1" }], error: null }),
+        };
+      return { select: vi.fn().mockReturnThis(), eq: vi.fn().mockResolvedValue(depots) };
+    });
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue({
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from,
+    });
+  }
+
+  it("mengembalikan dokumen dan depo tersimpan, termasuk yang nonaktif", async () => {
+    setupEditData({ data: [{ depot }], error: null });
+    expect(await getCampaignEditDataAction(uuid)).toEqual({ files: [{ id: "f1" }], depots: [depot] });
+  });
+
+  it("gagal membaca depo = error, bukan daftar kosong", async () => {
+    setupEditData({ data: null, error: { message: "putus" } });
+    expect(await getCampaignEditDataAction(uuid)).toEqual({ error: "putus" });
   });
 });

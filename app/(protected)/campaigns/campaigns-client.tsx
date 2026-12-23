@@ -30,7 +30,7 @@ import { getStatusConfig, statusConfig } from "@/lib/campaign-status";
 import { Select } from "@/components/ui/select";
 import { BudgetProgress } from "@/components/budget-progress";
 import { CampaignFormModal } from "./campaign-form-modal";
-import { createDistributorReceiptAction, deleteCampaignAdminAction, getCampaignSkpFilesAction } from "@/app/actions/campaigns";
+import { createDistributorReceiptAction, deleteCampaignAdminAction, getCampaignEditDataAction } from "@/app/actions/campaigns";
 import {
   SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS,
   type SpecialUploaderWorklistPriority,
@@ -138,6 +138,7 @@ export function CampaignsClient({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CampaignWithJoins | null>(null);
   const [editingCampaignFiles, setEditingCampaignFiles] = useState<CampaignFileRow[]>([]);
+  const [editingCampaignDepots, setEditingCampaignDepots] = useState<DepotListRow[] | null>(null);
   const [onlyChecklistReady, setOnlyChecklistReady] = useState(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<CampaignStatus | "">("");
@@ -224,18 +225,19 @@ export function CampaignsClient({
   }
 
   async function openEdit(campaign: CampaignWithJoins) {
-    // Fetch existing SKP files *before* opening the modal (rather than
-    // opening immediately and patching the files in afterwards): the modal
+    // Fetch existing SKP files and depots *before* opening the modal (rather than
+    // opening immediately and patching them in afterwards): the modal
     // is keyed by campaign id and seeds its internal state from props only
     // on mount, so an existingFiles update arriving after mount would be
     // silently ignored — the same class of bug as the initialData one.
-    const result = await getCampaignSkpFilesAction(campaign.id);
+    const result = await getCampaignEditDataAction(campaign.id);
     if (result.error) {
-      toast.error(`Gagal memuat dokumen SKP yang sudah ada: ${result.error}`);
+      toast.error(`Gagal memuat dokumen dan depo SKP yang sudah ada: ${result.error}`);
       return;
     }
     setEditingCampaign(campaign);
     setEditingCampaignFiles(result.files ?? []);
+    setEditingCampaignDepots(result.depots ?? null);
     setModalOpen(true);
   }
 
@@ -244,6 +246,7 @@ export function CampaignsClient({
     if (!open) {
       setEditingCampaign(null);
       setEditingCampaignFiles([]);
+      setEditingCampaignDepots(null);
     }
   }
 
@@ -797,6 +800,7 @@ export function CampaignsClient({
           claim_deadline: editingCampaign.claim_deadline ?? "",
         } : undefined}
         existingFiles={editingCampaign ? editingCampaignFiles : []}
+        attachedDepots={editingCampaignDepots}
         canMarkNational={isAdminOrSuperadmin}
         {...masterData}
       />

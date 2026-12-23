@@ -102,7 +102,7 @@ import {
   acceptClaimItemAction,
   requestClaimItemRevisionAction,
 } from "@/app/actions/claim-verification";
-import { campaignDepotLabel } from "@/lib/distributor-depots";
+import { campaignDepotLabel, type DepotListRow } from "@/lib/distributor-depots";
 import { CampaignFormModal } from "../campaign-form-modal";
 import type {
   CampaignRow,
@@ -174,7 +174,8 @@ export type ChildOwnerOption = { id: string; full_name: string; hasOpenClaim: bo
 interface Props {
   campaign: CampaignWithJoins;
   /** Nama depo SKP; kosong = semua depo, null = gagal dibaca. */
-  depotNames: string[] | null;
+  /** Depo SKP; null = gagal dibaca. */
+  attachedDepots: DepotListRow[] | null;
   files: CampaignFileRow[];
   approvalHistory: ApprovalHistoryWithActor[];
   realizations: RealizationWithCreator[];
@@ -261,6 +262,7 @@ interface Props {
   }[];
   vendors: { id: string; name: string }[];
   distributors: { id: string; name: string }[];
+  depots: DepotListRow[];
   masterBudgets: { id: string; promotion_category_id: string; fiscal_year: number; quarter: number; total_amount: number }[];
 }
 
@@ -3445,7 +3447,7 @@ function CancelChildClaimDialog({
 
 export function CampaignDetailClient({
   campaign,
-  depotNames,
+  attachedDepots,
   files,
   approvalHistory,
   realizations,
@@ -3481,6 +3483,7 @@ export function CampaignDetailClient({
   actionApprovals,
   vendors,
   distributors,
+  depots,
   masterBudgets,
 }: Props) {
   const router = useRouter();
@@ -4399,7 +4402,10 @@ export function CampaignDetailClient({
             value={isNational ? "Semua distributor (SKP Nasional)" : campaign.distributor?.name}
           />
           {campaign.distributor_id && (
-            <DetailRow label="Depo" value={depotNames && campaignDepotLabel(depotNames)} />
+            <DetailRow
+              label="Depo"
+              value={attachedDepots && campaignDepotLabel(attachedDepots.map((d) => d.name))}
+            />
           )}
           {isNationalChild && (
             <DetailRow
@@ -4806,8 +4812,10 @@ export function CampaignDetailClient({
         </div>
       )}
 
-      {/* Edit modal */}
-      {isEditable && (
+      {/* Edit modal — dipasang ulang tiap dibuka: isian form dibaca dari props
+          hanya saat dipasang, jadi bila tetap terpasang, membuka lagi setelah
+          menyimpan akan menampilkan (dan menyimpan) data lama. */}
+      {isEditable && editOpen && (
         <CampaignFormModal
           open={editOpen}
           onOpenChange={setEditOpen}
@@ -4821,6 +4829,8 @@ export function CampaignDetailClient({
           actionApprovals={actionApprovals}
           vendors={vendors}
           distributors={distributors}
+          depots={depots}
+          attachedDepots={attachedDepots}
           masterBudgets={masterBudgets}
           canMarkNational={isAdminOrSuperadmin}
         />

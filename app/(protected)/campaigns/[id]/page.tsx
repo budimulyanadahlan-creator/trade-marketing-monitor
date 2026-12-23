@@ -2,6 +2,11 @@ import { notFound } from "next/navigation";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { canEditCampaignDraft } from "@/lib/campaign-edit-access";
 import { fetchAllRows } from "@/lib/fetch-all-rows";
+import {
+  attachedDepotsFromRows,
+  CAMPAIGN_DEPOTS_SELECT,
+  type CampaignDepotJoin,
+} from "@/lib/distributor-depots";
 import { computeAARemainingBudget } from "@/lib/campaign-status";
 import {
   distributorActionDenial,
@@ -285,7 +290,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     // Depo SKP: RLS mengikuti hak baca SKP (migrasi 099).
     supabase
       .from("campaign_depots")
-      .select("depot:distributor_depots(name)")
+      .select(CAMPAIGN_DEPOTS_SELECT)
       .eq("campaign_id", id),
   ]);
 
@@ -299,10 +304,8 @@ export default async function CampaignDetailPage({ params }: Props) {
   const campaign = campaignRaw as unknown as CampaignWithJoins;
 
   // null = gagal dibaca; jangan ditampilkan sebagai "Semua depo".
-  const depotNames =
-    (depotsRaw as { depot: { name: string } | null }[] | null)?.flatMap((r) =>
-      r.depot ? [r.depot.name] : []
-    ) ?? null;
+  const attachedDepots =
+    depotsRaw && attachedDepotsFromRows(depotsRaw as unknown as CampaignDepotJoin[]);
 
   const accessTarget = {
     distributor_id: campaign.distributor_id ?? null,
@@ -857,6 +860,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: actionApprovals },
     { data: vendors },
     { data: distributors },
+    { data: depots },
     { data: masterBudgets },
   ] = isEditable
     ? await Promise.all([
@@ -872,6 +876,13 @@ export default async function CampaignDetailPage({ params }: Props) {
         supabase.from("action_approvals").select("id, name, brand_id, start_date, end_date, target_budget, master_budget:master_budgets(promotion_category_id)").order("name"),
         supabase.from("vendors").select("id, name").eq("is_active", true).order("name"),
         supabase.from("distributors").select("id, name").eq("is_active", true).order("name"),
+        fetchAllRows(
+          supabase
+            .from("distributor_depots")
+            .select("id, distributor_id, region_id, name, is_active")
+            .eq("is_active", true)
+            .order("name")
+        ),
         supabase
           .from("master_budgets")
           .select("id, promotion_category_id, fiscal_year, quarter, total_amount")
@@ -887,12 +898,13 @@ export default async function CampaignDetailPage({ params }: Props) {
         { data: [] },
         { data: [] },
         { data: [] },
+        { data: [] },
       ];
 
   return (
     <CampaignDetailClient
       campaign={campaign}
-      depotNames={depotNames}
+      attachedDepots={attachedDepots}
       files={files}
       approvalHistory={approvalHistory}
       realizations={realizations}
@@ -928,6 +940,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       actionApprovals={actionApprovals ?? []}
       vendors={vendors ?? []}
       distributors={distributors ?? []}
+      depots={depots}
       masterBudgets={masterBudgets ?? []}
     />
   );

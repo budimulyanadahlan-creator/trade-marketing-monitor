@@ -81,7 +81,7 @@ interface MasterBudgetInfo {
 interface CampaignFormModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  initialData?: Partial<FormData>;
+  initialData?: Partial<Omit<FormData, "depot_ids">>;
   existingFiles?: CampaignFileRow[];
   departments: { id: string; name: string }[];
   brands: { id: string; name: string }[];
@@ -93,6 +93,12 @@ interface CampaignFormModalProps {
   distributors: { id: string; name: string }[];
   /** Master depo untuk isian Depo; tidak diisi = isian Depo tidak tampil. */
   depots?: DepotListRow[];
+  /**
+   * Depo yang tersimpan di SKP yang diedit, termasuk yang sudah nonaktif.
+   * null / tidak diisi saat mengedit = depo SKP tidak diketahui: isian Depo
+   * disembunyikan dan depo tidak dikirim, supaya tidak terhapus tanpa terlihat.
+   */
+  attachedDepots?: DepotListRow[] | null;
   masterBudgets?: MasterBudgetInfo[];
   /** When set, region dropdown is locked to this single region (Sales dept users). */
   lockedRegionId?: string | null;
@@ -291,12 +297,19 @@ function DepotField({
   data,
   onChange,
   depots,
+  attachedDepots,
 }: {
   data: FormData;
   onChange: (patch: Partial<FormData>) => void;
   depots: DepotListRow[];
+  attachedDepots: DepotListRow[];
 }) {
-  const options = depotOptionsForCampaign(depots, data.distributor_id, data.region_id);
+  const options = depotOptionsForCampaign(
+    depots,
+    data.distributor_id,
+    data.region_id,
+    attachedDepots
+  );
 
   function toggle(id: string, checked: boolean) {
     onChange({
@@ -328,7 +341,10 @@ function DepotField({
                 checked={data.depot_ids.includes(d.id)}
                 onChange={(e) => toggle(d.id, e.target.checked)}
               />
-              <span className="text-sm text-slate-200">{d.name}</span>
+              <span className="text-sm text-slate-200">
+                {d.name}
+                {!d.is_active && <span className="text-slate-500"> (nonaktif)</span>}
+              </span>
             </label>
           ))}
         </div>
@@ -349,6 +365,7 @@ function Step2({
   vendors,
   distributors,
   depots,
+  attachedDepots,
   distributorRequired,
 }: {
   data: FormData;
@@ -360,6 +377,7 @@ function Step2({
   distributors: { id: string; name: string }[];
   /** undefined = isian Depo disembunyikan. */
   depots: DepotListRow[] | undefined;
+  attachedDepots: DepotListRow[];
   /** Sales / Trade Marketing: Distributor wajib (SKP tanpa distributor tidak terlihat distributor). */
   distributorRequired: boolean;
 }) {
@@ -514,7 +532,12 @@ function Step2({
       )}
 
       {!hideDistributor && depots && (
-        <DepotField data={data} onChange={onChange} depots={depots} />
+        <DepotField
+          data={data}
+          onChange={onChange}
+          depots={depots}
+          attachedDepots={attachedDepots}
+        />
       )}
 
       <div className="space-y-1.5">
@@ -921,18 +944,21 @@ export function CampaignFormModal({
   vendors,
   distributors,
   depots,
+  attachedDepots,
   masterBudgets,
   lockedRegionId,
   canMarkNational = false,
 }: CampaignFormModalProps) {
   const router = useRouter();
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [formData, setFormData] = useState<FormData>({
+  const initialForm = (): FormData => ({
     ...EMPTY_FORM,
     // Pre-set region if locked and not already set via initialData
     ...(lockedRegionId && !initialData?.region_id ? { region_id: lockedRegionId } : {}),
     ...initialData,
+    depot_ids: attachedDepots?.map((d) => d.id) ?? [],
   });
+  const [formData, setFormData] = useState<FormData>(initialForm);
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const [existingFiles, setExistingFiles] =
     useState<CampaignFileRow[]>(initialExistingFiles);
@@ -977,10 +1003,8 @@ export function CampaignFormModal({
       }
     : {};
 
-  // Isian Depo baru tersedia saat membuat SKP. Mengedit SKP yang sudah ada
-  // menyusul di Fase 5 (plans/plan-depo-skp.md): sampai saat itu depo yang
-  // tersimpan tidak dikirim ulang, supaya tidak terhapus tanpa terlihat.
-  const formDepots = initialData?.id ? undefined : depots;
+  // Mengedit SKP yang depo tersimpannya tidak diketahui: lihat attachedDepots.
+  const formDepots = initialData?.id && !attachedDepots ? undefined : depots;
   const depotFields = formDepots ? { depot_ids: formData.depot_ids } : {};
 
   const patch = useCallback((p: Partial<FormData>) => {
@@ -991,11 +1015,7 @@ export function CampaignFormModal({
   function handleClose(open: boolean) {
     if (!open) {
       setStep(1);
-      setFormData({
-        ...EMPTY_FORM,
-        ...(lockedRegionId && !initialData?.region_id ? { region_id: lockedRegionId } : {}),
-        ...initialData,
-      });
+      setFormData(initialForm());
       setPendingFiles([]);
       setExistingFiles(initialExistingFiles);
       setError(null);
@@ -1244,6 +1264,7 @@ export function CampaignFormModal({
               vendors={vendors}
               distributors={distributors}
               depots={formDepots}
+              attachedDepots={attachedDepots ?? []}
               distributorRequired={isDistributorRequiredDepartment(
                 departments.find((d) => d.id === formData.department_id)?.name
               )}
