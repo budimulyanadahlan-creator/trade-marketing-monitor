@@ -96,6 +96,15 @@ export type DistributorRow = {
   created_at: string;
 };
 
+export type DistributorDepotRow = {
+  id: string;
+  distributor_id: string;
+  region_id: string;
+  name: string;
+  is_active: boolean;
+  created_at: string;
+};
+
 export type MasterBudgetRow = {
   id: string;
   promotion_category_id: string;
@@ -775,6 +784,34 @@ export type Database = {
         };
         Update: Partial<Omit<DistributorRow, "id" | "created_at">>;
         Relationships: [];
+      };
+      distributor_depots: {
+        Row: DistributorDepotRow;
+        Insert: {
+          id?: string;
+          distributor_id: string;
+          region_id: string;
+          name: string;
+          is_active?: boolean;
+          created_at?: string;
+        };
+        Update: Partial<Pick<DistributorDepotRow, "name" | "is_active">>;
+        Relationships: [
+          {
+            foreignKeyName: "distributor_depots_distributor_id_fkey";
+            columns: ["distributor_id"];
+            isOneToOne: false;
+            referencedRelation: "distributors";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "distributor_depots_region_id_fkey";
+            columns: ["region_id"];
+            isOneToOne: false;
+            referencedRelation: "regions";
+            referencedColumns: ["id"];
+          }
+        ];
       };
       master_budgets: {
         Row: MasterBudgetRow;

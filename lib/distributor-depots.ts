@@ -1,0 +1,45 @@
+/**
+ * Master depo (plans/prd-depo-skp.md). Depo = cabang/gudang milik persis satu
+ * perusahaan distributor di satu region; depo induk tidak diwariskan ke anak.
+ *
+ * Murni, tanpa I/O. Padanan di database: migrasi 097.
+ */
+
+import { isNationalRegionName } from "./national-skp";
+import type { DistributorDepotRow, RegionRow } from "@/types/database";
+
+export type DepotListRow = Pick<
+  DistributorDepotRow,
+  "id" | "distributor_id" | "region_id" | "name" | "is_active"
+>;
+export type DepotRegion = Pick<RegionRow, "id" | "name" | "is_active">;
+
+const compareNames = (a: string, b: string) => a.localeCompare(b, "id", { sensitivity: "base" });
+
+export function depotsOfDistributor(
+  depots: DepotListRow[],
+  regions: DepotRegion[],
+  distributorId: string
+): (DepotListRow & { region_name: string })[] {
+  const regionName = new Map(regions.map((r) => [r.id, r.name]));
+  return depots
+    .filter((d) => d.distributor_id === distributorId)
+    .map((d) => ({ ...d, region_name: regionName.get(d.region_id) ?? "—" }))
+    .sort((a, b) => compareNames(a.region_name, b.region_name) || compareNames(a.name, b.name));
+}
+
+export function countActiveDepots(depots: DepotListRow[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const d of depots) {
+    if (d.is_active) counts.set(d.distributor_id, (counts.get(d.distributor_id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function isDepotRegion(region: Pick<RegionRow, "name" | "is_active">): boolean {
+  return region.is_active && !isNationalRegionName(region.name);
+}
+
+export function depotRegionOptions(regions: DepotRegion[]): DepotRegion[] {
+  return regions.filter(isDepotRegion).sort((a, b) => compareNames(a.name, b.name));
+}

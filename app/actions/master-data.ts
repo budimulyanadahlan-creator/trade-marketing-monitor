@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { z } from "zod";
 import { distributorParentError } from "@/lib/distributor-parent";
+import { isDepotRegion } from "@/lib/distributor-depots";
 import { planSpecialUploaderChanges } from "@/lib/claim-document-uploaders";
 import type { DistributorScope, UserRole } from "@/types/database";
 
@@ -743,6 +744,60 @@ export async function deleteDistributorAction(
     if (error) return { error: error.message };
     revalidatePath("/admin/master-data/distributors");
     return {};
+  } catch {
+    return { error: "Anda tidak memiliki akses." };
+  }
+}
+
+// ============================================================
+// DISTRIBUTOR DEPOTS (cabang/gudang milik distributor per region)
+// ============================================================
+
+const distributorDepotSchema = z.object({
+  distributor_id: z.string().uuid("Distributor tidak valid"),
+  region_id: z.string().uuid("Region harus dipilih"),
+  name: z.string().trim().min(1, "Nama depo harus diisi"),
+});
+
+export type AddDistributorDepotState = { error?: string; success?: boolean };
+
+export async function addDistributorDepotAction(
+  formData: FormData
+): Promise<AddDistributorDepotState> {
+  try {
+    const { supabase } = await requireAdmin();
+
+    const parsed = distributorDepotSchema.safeParse({
+      distributor_id: formData.get("distributor_id"),
+      region_id: formData.get("region_id"),
+      name: formData.get("name"),
+    });
+    if (!parsed.success) {
+      return { error: parsed.error.issues[0]?.message ?? "Input tidak valid" };
+    }
+
+    const { data: region } = await supabase
+      .from("regions")
+      .select("name, is_active")
+      .eq("id", parsed.data.region_id)
+      .maybeSingle();
+    if (!region || !isDepotRegion(region)) {
+      return { error: "Region tidak bisa dipakai untuk depo. Pilih region aktif selain National." };
+    }
+
+    const { error } = await supabase.from("distributor_depots").insert(parsed.data);
+    if (error) {
+      if (error.code === "23505") {
+        return {
+          error:
+            "Depo dengan nama ini sudah ada untuk distributor dan region tersebut (termasuk yang nonaktif).",
+        };
+      }
+      return { error: error.message };
+    }
+
+    revalidatePath("/admin/master-data/distributors");
+    return { success: true };
   } catch {
     return { error: "Anda tidak memiliki akses." };
   }

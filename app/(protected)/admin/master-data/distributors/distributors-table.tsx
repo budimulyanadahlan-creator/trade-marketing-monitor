@@ -32,7 +32,9 @@ import { AlertCircle, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { filterBySearch } from "@/lib/search";
+import { countActiveDepots, type DepotListRow, type DepotRegion } from "@/lib/distributor-depots";
 import type { DistributorRow } from "@/types/database";
+import { DepotsDialog } from "./depots-dialog";
 
 function DistributorDialog({
   distributor,
@@ -245,12 +247,21 @@ function DeleteButton({ id, name }: { id: string; name: string }) {
   );
 }
 
-export function DistributorsTable({ distributors }: { distributors: DistributorRow[] }) {
+export function DistributorsTable({
+  distributors,
+  depots,
+  regions,
+}: {
+  distributors: DistributorRow[];
+  depots: DepotListRow[];
+  regions: DepotRegion[];
+}) {
   const [query, setQuery] = useState("");
   const nameById = useMemo(
     () => new Map(distributors.map((d) => [d.id, d.name])),
     [distributors]
   );
+  const activeDepotCounts = useMemo(() => countActiveDepots(depots), [depots]);
   const filteredDistributors = useMemo(
     () => filterBySearch(distributors, query, (d) => [d.name]),
     [distributors, query]
@@ -287,6 +298,7 @@ export function DistributorsTable({ distributors }: { distributors: DistributorR
               <TableHead>Nama Distributor</TableHead>
               <TableHead>Kontak</TableHead>
               <TableHead>Perusahaan Induk</TableHead>
+              <TableHead className="text-right">Depo Aktif</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Dibuat</TableHead>
               <TableHead className="text-right">Aksi</TableHead>
@@ -305,6 +317,9 @@ export function DistributorsTable({ distributors }: { distributors: DistributorR
                       ? (nameById.get(distributor.parent_distributor_id) ?? "—")
                       : "—"}
                   </TableCell>
+                  <TableCell className="text-right tabular-nums text-slate-300">
+                    {activeDepotCounts.get(distributor.id) ?? 0}
+                  </TableCell>
                   <TableCell>
                     <Badge variant={distributor.is_active ? "default" : "outline"}>
                       {distributor.is_active ? "Aktif" : "Nonaktif"}
@@ -315,6 +330,7 @@ export function DistributorsTable({ distributors }: { distributors: DistributorR
                   </TableCell>
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-2">
+                      <DepotsDialog distributor={distributor} depots={depots} regions={regions} />
                       <DistributorDialog
                         distributor={distributor}
                         distributors={distributors}
@@ -335,7 +351,7 @@ export function DistributorsTable({ distributors }: { distributors: DistributorR
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={6} className="text-center py-12 text-slate-500">
+                <TableCell colSpan={7} className="text-center py-12 text-slate-500">
                   {query.trim() ? (
                     <>Tidak ada hasil untuk &ldquo;{query.trim()}&rdquo;</>
                   ) : (
