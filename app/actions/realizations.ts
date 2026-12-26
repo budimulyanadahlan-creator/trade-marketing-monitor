@@ -11,6 +11,7 @@ import {
   insertNotifications,
   type NotificationContent,
 } from "@/lib/notifications";
+import { claimApprovalReady } from "@/lib/claim-approval";
 import {
   resetAllClaimItemVerifications,
   resetClaimItemToPending,
@@ -437,17 +438,43 @@ export async function approveClaimAction(
       return { error: "Hanya SKP berstatus Klaim Diajukan yang dapat di-approve" };
     }
 
-    // Gate: every item (documents + nominal) must be accepted first. An
-    // empty result also blocks — it means the per-item rows haven't been
-    // created for this claim yet (e.g. legacy claim_submitted from before
-    // this feature), and there's nothing to point to for having verified
-    // it; admin/superadmin keep the markAsPaidAction shortcut for those.
+    // Gate: every item (documents + nominal) must be accepted first, except
+    // optional documents nobody uploaded or asked for (lib/claim-approval.ts;
+    // the database repeats this check, migration 108). An empty result also
+    // blocks — it means the per-item rows haven't been created for this claim
+    // yet (e.g. legacy claim_submitted from before this feature), and there's
+    // nothing to point to for having verified it; admin/superadmin keep the
+    // markAsPaidAction shortcut for those.
     const { data: items } = await supabase
       .from("claim_item_verifications")
-      .select("status")
+      .select("status, document_type_id, is_required, revision_requested_before")
       .eq("campaign_id", campaignId);
 
-    if (!items || items.length === 0 || items.some((item) => item.status !== "accepted")) {
+    // File hanya menentukan untuk dokumen opsional yang belum diputuskan.
+    // Klien sistem: jangan bergantung pada file yang terlihat lewat RLS.
+    const undecidedOptionalIds = (items ?? [])
+      .filter((i) => !i.is_required && i.status === "pending")
+      .flatMap((i) => (i.document_type_id ? [i.document_type_id] : []));
+    const withFile = new Set<string | null>();
+    if (undecidedOptionalIds.length > 0) {
+      const { data: files, error: filesError } = await createAdminClient()
+        .from("campaign_files")
+        .select("document_type_id")
+        .eq("campaign_id", campaignId)
+        .in("document_type_id", undecidedOptionalIds);
+      if (filesError) return { error: filesError.message };
+      for (const f of files ?? []) withFile.add(f.document_type_id);
+    }
+
+    const ready = claimApprovalReady(
+      (items ?? []).map((i) => ({
+        status: i.status,
+        isRequired: i.is_required,
+        revisionRequestedBefore: i.revision_requested_before,
+        hasFile: withFile.has(i.document_type_id),
+      }))
+    );
+    if (!ready) {
       return {
         error:
           "Approve Klaim hanya dapat dilakukan setelah semua item (dokumen & nominal) berstatus Accepted",

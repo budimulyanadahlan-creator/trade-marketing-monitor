@@ -70,7 +70,7 @@ async function decideClaimItem(
 
     const { data: item } = await supabase
       .from("claim_item_verifications")
-      .select("id, campaign_id, item_type, document_type_id, claim_document_types(name)")
+      .select("id, campaign_id, item_type, document_type_id, is_required, claim_document_types(name)")
       .eq("id", itemId)
       .single();
 
@@ -88,7 +88,8 @@ async function decideClaimItem(
 
     // Pengunggah Khusus Fase 5: item dokumen terkunci tidak bisa di-Accept
     // sebelum filenya ada. Minta Revisi dan item lain tidak terpengaruh.
-    if (status === "accepted" && documentTypeId) {
+    // Dokumen opsional boleh: toko terkonfirmasi non-PKP (Aktivitas Klaim Fase 7).
+    if (status === "accepted" && documentTypeId && item.is_required) {
       const lockedError = await lockedDocumentAcceptError({
         campaignId,
         documentTypeId,

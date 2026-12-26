@@ -212,7 +212,7 @@ describe("ClaimChecklistSection — item terkunci sesudah klaim diajukan", () =>
     ...doc("a", withFile, withFile),
     specialUpload: { locked: true, canUpload, canDeleteAny: false },
     verification: status
-      ? { id: "item-a", status, note: null, actorName: null, decidedAt: null }
+      ? { id: "item-a", status, note: null, actorName: null, decidedAt: null, revisionRequestedBefore: false }
       : null,
   });
   const uploadButtons = () => screen.queryAllByRole("button", { name: /Upload/ });
@@ -254,7 +254,7 @@ describe("ClaimChecklistSection — item terkunci sesudah klaim diajukan", () =>
   it("unlocked items keep the old rule: re-upload only while revision is requested", () => {
     const plain = (status: "pending" | "revision_requested"): ClaimDocument => ({
       ...doc("b", false),
-      verification: { id: "item-b", status, note: null, actorName: null, decidedAt: null },
+      verification: { id: "item-b", status, note: null, actorName: null, decidedAt: null, revisionRequestedBefore: false },
     });
 
     render(submitted([plain("pending")], "claim_submitted", true));
@@ -291,7 +291,7 @@ describe("ClaimChecklistSection — verifikasi Finance atas item terkunci", () =
     ...(isLocked
       ? { specialUpload: { locked: true, canUpload: false, canDeleteAny: false } }
       : {}),
-    verification: { id: "item-a", status, note: null, actorName: null, decidedAt: null },
+    verification: { id: "item-a", status, note: null, actorName: null, decidedAt: null, revisionRequestedBefore: false },
   });
   const accept = () => screen.getByRole("button", { name: "Terima" }) as HTMLButtonElement;
   const revisi = () => screen.getByRole("button", { name: "Minta Revisi" }) as HTMLButtonElement;
@@ -310,6 +310,27 @@ describe("ClaimChecklistSection — verifikasi Finance atas item terkunci", () =
     expect(screen.queryByText("Menunggu dari Pusat")).toBeNull();
     expect(accept().disabled).toBe(false);
     expect(screen.getByText(/oleh Budi Cabang/)).toBeTruthy();
+  });
+
+  // Aktivitas Klaim Fase 7: VAT Document pada Rafaksi.
+  it("dokumen opsional terkunci tanpa file: bisa di-Accept dan tidak ikut dihitung", () => {
+    render(forRole([{ ...item(true, false), isRequired: false }]));
+
+    expect(screen.queryByText("Menunggu dari Pusat")).toBeNull();
+    expect(accept().disabled).toBe(false);
+    expect(revisi().disabled).toBe(false);
+    expect(screen.getByText(/tidak menahan Approve Klaim/)).toBeTruthy();
+    expect(screen.queryByText(/item terverifikasi/)).toBeNull();
+  });
+
+  it("dokumen opsional ikut dihitung bila ada filenya atau diminta revisi", () => {
+    for (const d of [item(true, true), item(true, false, "revision_requested")]) {
+      render(forRole([{ ...d, isRequired: false }]));
+      expect(screen.getByText("0/1 item terverifikasi")).toBeTruthy();
+      expect(screen.queryByText(/tidak menahan Approve Klaim/)).toBeNull();
+      expect(accept().disabled).toBe(false);
+      cleanup();
+    }
   });
 
   it("unlocked item without a file keeps the old rule: Accept enabled, no label", () => {
@@ -346,6 +367,7 @@ describe("ClaimChecklistSection — Nilai Invoice (Alur Klaim via Pusat Fase 3)"
     note: status === "revision_requested" ? "Tidak sesuai invoice" : null,
     actorName: null,
     decidedAt: null,
+    revisionRequestedBefore: false,
   });
   const forRole = (
     userRole: "finance" | "distributor",

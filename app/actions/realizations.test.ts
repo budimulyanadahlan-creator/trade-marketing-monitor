@@ -449,7 +449,14 @@ function setupVerificationMocks({
     distributor_id: "dist-co-1",
   } as { id: string; status: string; name?: string; distributor_id?: string | null } | null,
   updateError = null as { message: string } | null,
-  items = [{ status: "accepted" }] as { status: string }[],
+  items = [{ status: "accepted" }] as {
+    status: string;
+    document_type_id?: string | null;
+    is_required?: boolean;
+    revision_requested_before?: boolean;
+  }[],
+  files = [] as { document_type_id: string }[],
+  filesError = null as { message: string } | null,
   distributorUsers = [{ id: "dist-user-1", full_name: "Dist User One" }],
   authUsers = [{ id: "dist-user-1", email: "distuser1@example.com" }],
 } = {}) {
@@ -459,7 +466,14 @@ function setupVerificationMocks({
   claimItemVerificationsChain.select = vi.fn().mockReturnValue(claimItemVerificationsChain);
   claimItemVerificationsChain.eq = vi.fn().mockReturnValue(claimItemVerificationsChain);
   claimItemVerificationsChain.then = (resolve: (v: unknown) => void) =>
-    resolve({ data: items });
+    resolve({
+      data: items.map((i) => ({
+        document_type_id: null,
+        is_required: true,
+        revision_requested_before: false,
+        ...i,
+      })),
+    });
 
   const mockClient = {
     auth: {
@@ -480,9 +494,15 @@ function setupVerificationMocks({
   distributorUsersChain.select = vi.fn().mockReturnValue(distributorUsersChain);
   distributorUsersChain.eq = vi.fn().mockReturnValue(distributorUsersChain);
 
+  const filesChain: Record<string, unknown> = { data: filesError ? null : files, error: filesError };
+  filesChain.select = vi.fn().mockReturnValue(filesChain);
+  filesChain.eq = vi.fn().mockReturnValue(filesChain);
+  filesChain.in = vi.fn().mockReturnValue(filesChain);
+
   const mockAdminClient = {
     from: vi.fn().mockImplementation((table: string) => {
       if (table === "users") return distributorUsersChain;
+      if (table === "campaign_files") return filesChain;
       return {};
     }),
     auth: {
@@ -594,6 +614,44 @@ describe("approveClaimAction", () => {
     const result = await approveClaimAction("camp-1");
     expect(result).toEqual({ success: true });
     expect(campaignsChain.update).toHaveBeenCalledWith({ status: "claim_verified" });
+  });
+
+  // Aktivitas Klaim Fase 7: dokumen opsional (VAT Rafaksi).
+  const vat = {
+    status: "pending",
+    document_type_id: "vat",
+    is_required: false,
+    revision_requested_before: false,
+  };
+
+  it("dokumen opsional tanpa file tidak menahan Approve", async () => {
+    const { campaignsChain } = setupVerificationMocks({ items: [{ status: "accepted" }, vat] });
+    expect(await approveClaimAction("camp-1")).toEqual({ success: true });
+    expect(campaignsChain.update).toHaveBeenCalledWith({ status: "claim_verified" });
+  });
+
+  it("dokumen opsional yang ada filenya, atau pernah diminta revisi, menahan Approve", async () => {
+    const withFile = setupVerificationMocks({
+      items: [{ status: "accepted" }, vat],
+      files: [{ document_type_id: "vat" }],
+    });
+    expect((await approveClaimAction("camp-1")).error).toMatch(/accepted/i);
+    expect(withFile.campaignsChain.update).not.toHaveBeenCalled();
+
+    const revised = setupVerificationMocks({
+      items: [{ status: "accepted" }, { ...vat, revision_requested_before: true }],
+    });
+    expect((await approveClaimAction("camp-1")).error).toMatch(/accepted/i);
+    expect(revised.campaignsChain.update).not.toHaveBeenCalled();
+  });
+
+  it("menolak Approve bila daftar file tidak bisa dibaca", async () => {
+    const { campaignsChain } = setupVerificationMocks({
+      items: [{ status: "accepted" }, vat],
+      filesError: { message: "db down" },
+    });
+    expect(await approveClaimAction("camp-1")).toEqual({ error: "db down" });
+    expect(campaignsChain.update).not.toHaveBeenCalled();
   });
 
   it("notifies the campaign's distributor users by email", async () => {

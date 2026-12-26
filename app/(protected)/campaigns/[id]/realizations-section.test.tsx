@@ -144,6 +144,19 @@ describe("RealizationsSection — Submit Klaim jalur tanpa Pusat", () => {
     );
   });
 
+  it("mengingatkan dokumen opsional yang kosong tanpa menahan pengajuan", () => {
+    render(section({ canSubmitKlaim: true, submitKlaimOptionalDocs: ["VAT Document"] }));
+    fireEvent.click(submitButton());
+
+    expect(
+      screen.getByText("VAT Document belum ada. Lanjutkan jika toko non-PKP.")
+    ).toBeTruthy();
+    expect(screen.queryByText(/dokumen wajib belum diunggah/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Ajukan" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+  });
+
   it("tanpa izin, Submit Klaim tidak tampil sama sekali", () => {
     render(section());
 

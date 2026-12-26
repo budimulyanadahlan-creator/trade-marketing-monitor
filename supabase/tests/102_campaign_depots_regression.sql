@@ -120,6 +120,14 @@ begin
     'submitted', 'approved_l1', 'approved', 'ongoing', 'claim_submitted',
     'claim_verified', 'ready_to_pay', 'paid', 'completed'
   ]::public.campaign_status[] loop
+    if v_status = 'claim_verified' then
+      -- Migrasi 108: Terverifikasi hanya bila semua item di-Accept.
+      update public.claim_item_verifications set status = 'accepted' where campaign_id = v_skp;
+      insert into public.claim_item_verifications (campaign_id, item_type, status)
+      select v_skp, 'amount', 'accepted'
+       where not exists (select 1 from public.claim_item_verifications
+                          where campaign_id = v_skp and item_type = 'amount');
+    end if;
     update public.campaigns set status = v_status where id = v_skp;
     if (select status from public.campaigns where id = v_skp) is distinct from v_status then
       raise exception 'GAGAL: SKP berdepo harus bisa berstatus %', v_status;

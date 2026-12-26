@@ -203,6 +203,12 @@ begin
   end if;
 
   -- 9. setelah Klaim Diajukan (mis. Terverifikasi) pemegang tetap, pemilik pindah
+  -- Migrasi 108: Terverifikasi hanya bila semua item di-Accept.
+  update public.claim_item_verifications set status = 'accepted' where campaign_id = v_k1;
+  insert into public.claim_item_verifications (campaign_id, item_type, status)
+  select v_k1, 'amount', 'accepted'
+   where not exists (select 1 from public.claim_item_verifications
+                      where campaign_id = v_k1 and item_type = 'amount');
   update public.campaigns set status = 'claim_verified' where id = v_k1;
   perform public.transfer_national_child_owner(v_k1, v_admin, u2.id, u1.id);
   select * into k from public.campaigns where id = v_k1;

@@ -437,6 +437,8 @@ export type ClaimItemVerificationRow = {
   document_type_id: string | null;
   // Sifat dokumen saat klaim sampai ke Finance (migrasi 107). Item nominal: true.
   is_required: boolean;
+  // Pernah diminta revisi pada siklus ini; diisi trigger (migrasi 108).
+  revision_requested_before: boolean;
   status: ClaimItemStatus;
   note: string | null;
   actor_id: string | null;
@@ -1435,7 +1437,7 @@ export type Database = {
         Row: ClaimItemVerificationRow;
         Insert: Omit<
           ClaimItemVerificationRow,
-          "id" | "created_at" | "updated_at" | "note" | "actor_id" | "decided_at" | "is_required"
+          "id" | "created_at" | "updated_at" | "note" | "actor_id" | "decided_at" | "is_required" | "revision_requested_before"
         > & {
           id?: string;
           is_required?: boolean;

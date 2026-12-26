@@ -245,7 +245,18 @@ begin
   foreach s in array array['claim_verified', 'ready_to_pay', 'paid', 'completed'] loop
     reset role;
     begin
+      if s = 'claim_verified' then
+        -- Migrasi 108: Terverifikasi hanya bila semua item di-Accept.
+        update public.claim_item_verifications set status = 'accepted' where campaign_id = v_anak;
+        insert into public.claim_item_verifications (campaign_id, item_type, status)
+        select v_anak, 'amount', 'accepted'
+         where not exists (select 1 from public.claim_item_verifications
+                            where campaign_id = v_anak and item_type = 'amount');
+      end if;
       update public.campaigns set status = s::public.campaign_status where id = v_anak;
+      -- Yang diuji: jendela tertutup karena status SKP, bukan karena Accept.
+      update public.claim_item_verifications set status = 'pending'
+       where campaign_id = v_anak and document_type_id = v_doc;
     exception when others then
       raise notice 'C (%) DILEWATI: SKP uji tidak bisa dipindah langsung (%)', s, sqlerrm;
       continue;

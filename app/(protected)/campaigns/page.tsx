@@ -293,38 +293,62 @@ export default async function CampaignsPage({
     const wantsChecklist = approvedCampaigns.length > 0;
     const wantsClaimProgress = claimSubmittedCampaignIds.length > 0;
 
-    const [{ data: activityDocumentsRaw }, { data: checklistsRaw }, { data: claimItemsRaw }] =
-      await Promise.all([
-        wantsChecklist
-          ? supabase
-              .from("claim_activity_documents")
-              .select("claim_activity_id, document_type_id, is_required")
-          : Promise.resolve({
-              data: [] as {
-                claim_activity_id: string;
-                document_type_id: string;
-                is_required: boolean;
-              }[],
-            }),
-        // Tidak disaring per ID SKP: ribuan SKP Disetujui melewati batas
-        // panjang URL. Baris SKP lain tidak ikut terhitung.
-        wantsChecklist
-          ? fetchAllRows(
-              supabase
-                .from("distributor_claim_checklists")
-                .select("campaign_id, document_type_id, is_fulfilled")
-                .eq("is_fulfilled", true)
-            )
-          : Promise.resolve({
-              data: [] as { campaign_id: string; document_type_id: string; is_fulfilled: boolean }[],
-            }),
-        wantsClaimProgress
-          ? supabase
-              .from("claim_item_verifications")
-              .select("campaign_id, status")
+    const [
+      { data: activityDocumentsRaw },
+      { data: checklistsRaw },
+      { data: claimItemsRaw },
+      { data: claimFilesRaw },
+    ] = await Promise.all([
+      wantsChecklist
+        ? supabase
+            .from("claim_activity_documents")
+            .select("claim_activity_id, document_type_id, is_required")
+        : Promise.resolve({
+            data: [] as {
+              claim_activity_id: string;
+              document_type_id: string;
+              is_required: boolean;
+            }[],
+          }),
+      // Tidak disaring per ID SKP: ribuan SKP Disetujui melewati batas
+      // panjang URL. Baris SKP lain tidak ikut terhitung.
+      wantsChecklist
+        ? fetchAllRows(
+            supabase
+              .from("distributor_claim_checklists")
+              .select("campaign_id, document_type_id, is_fulfilled")
+              .eq("is_fulfilled", true)
+          )
+        : Promise.resolve({
+            data: [] as { campaign_id: string; document_type_id: string; is_fulfilled: boolean }[],
+          }),
+      wantsClaimProgress
+        ? supabase
+            .from("claim_item_verifications")
+            .select("campaign_id, document_type_id, status, is_required, revision_requested_before")
+            .in("campaign_id", claimSubmittedCampaignIds)
+        : Promise.resolve({
+            data: [] as {
+              campaign_id: string;
+              document_type_id: string | null;
+              status: ClaimItemStatus;
+              is_required: boolean;
+              revision_requested_before: boolean;
+            }[],
+          }),
+      // Dokumen opsional ikut dihitung hanya bila ada filenya.
+      wantsClaimProgress
+        ? fetchAllRows(
+            supabase
+              .from("campaign_files")
+              .select("campaign_id, document_type_id")
               .in("campaign_id", claimSubmittedCampaignIds)
-          : Promise.resolve({ data: [] as { campaign_id: string; status: ClaimItemStatus }[] }),
-      ]);
+              .not("document_type_id", "is", null)
+          )
+        : Promise.resolve({
+            data: [] as { campaign_id: string; document_type_id: string | null }[],
+          }),
+    ]);
 
     if (wantsChecklist) {
       checklistStatusByCampaignId = computeChecklistReadinessByCampaignId({
@@ -337,8 +361,17 @@ export default async function CampaignsPage({
       });
     }
     if (wantsClaimProgress) {
+      const claimFileKeys = new Set(
+        (claimFilesRaw ?? []).map((f) => `${f.campaign_id}|${f.document_type_id}`)
+      );
       claimVerificationProgressByCampaignId = computeClaimVerificationProgressByCampaignId(
-        claimItemsRaw ?? []
+        (claimItemsRaw ?? []).map((i) => ({
+          campaign_id: i.campaign_id,
+          status: i.status,
+          isRequired: i.is_required,
+          revisionRequestedBefore: i.revision_requested_before,
+          hasFile: claimFileKeys.has(`${i.campaign_id}|${i.document_type_id}`),
+        }))
       );
     }
   }

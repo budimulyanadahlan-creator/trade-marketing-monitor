@@ -103,6 +103,7 @@ type SetupOptions = {
         campaign_id: string;
         item_type: "document" | "amount";
         document_type_id?: string | null;
+        is_required?: boolean;
         claim_document_types: { name: string } | null;
       }
     | null;
@@ -132,7 +133,7 @@ function setupMocks({
   distributorUsers = [{ id: "dist-user-1", full_name: "Dist User One" }],
   authUsers = [{ id: "dist-user-1", email: "distuser1@example.com" }],
 }: SetupOptions = {}) {
-  const itemsChain = makeItemsChain(item, updateError);
+  const itemsChain = makeItemsChain(item && { is_required: true, ...item }, updateError);
   const claimEventsChain = { insert: vi.fn().mockResolvedValue({ error: null }) };
 
   const mockClient = {
@@ -349,6 +350,24 @@ describe("acceptClaimItemAction — item terkunci (Pengunggah Khusus Fase 5)", (
     setupMocks({ userId: "admin-1", role: "admin" });
     const result = await acceptClaimItemAction("camp-1", "item-1");
     expect(result).toEqual({ error: SPECIAL_UPLOADER_MESSAGES.awaitingPusat });
+  });
+
+  it("item opsional terkunci boleh di-Accept tanpa file (toko terkonfirmasi non-PKP)", async () => {
+    appointUploader();
+    const { itemsChain } = setupMocks({
+      fileCount: 0,
+      item: {
+        id: "item-1",
+        campaign_id: "camp-1",
+        item_type: "document",
+        document_type_id: "doc-1",
+        is_required: false,
+        claim_document_types: { name: "VAT Document" },
+      },
+    });
+
+    expect(await acceptClaimItemAction("camp-1", "item-1")).toEqual({ success: true });
+    expect(itemsChain.update).toHaveBeenCalledWith(expect.objectContaining({ status: "accepted" }));
   });
 
   it("unlocked item without a file is still accepted (old rule unchanged)", async () => {

@@ -56,6 +56,12 @@ import {
 } from "@/app/actions/national-skp";
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
+import {
+  claimApprovalReady,
+  claimItemHoldsApproval,
+  optionalDocumentReminder,
+  type ApprovalItem,
+} from "@/lib/claim-approval";
 import { claimFileVersionTag } from "@/lib/claim-document-files";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import { getStatusConfig } from "@/lib/campaign-status";
@@ -229,6 +235,8 @@ interface Props {
   claimActivityMissing?: boolean;
   /** SKP Dibayar: dokumen wajib siklus klaim berikutnya yang belum ada filenya. */
   nextCycleMissingDocs?: string[] | null;
+  /** SKP Dibayar: dokumen opsional siklus berikutnya yang belum ada filenya. */
+  nextCycleOptionalDocs?: string[] | null;
   claimAmountVerification: ClaimItemVerificationInfo | null;
   claimEvents: ClaimEventWithActor[];
   /**
@@ -759,6 +767,52 @@ const ITEM_STATUS_CONFIG: Record<
     className: "text-amber-400 bg-amber-500/10 border-amber-500/30",
   },
 };
+
+/** Item verifikasi klaim (dokumen + nominal) sebagai bahan aturan Approve Klaim. */
+function claimApprovalItems(
+  documents: ClaimDocument[],
+  amount: ClaimItemVerificationInfo | null
+): ApprovalItem[] {
+  return [
+    ...documents.flatMap((d) => (d.verification ? [documentApprovalItem(d, d.verification)] : [])),
+    ...(amount
+      ? [
+          {
+            status: amount.status,
+            isRequired: true,
+            revisionRequestedBefore: amount.revisionRequestedBefore,
+            hasFile: false,
+          },
+        ]
+      : []),
+  ];
+}
+
+function documentApprovalItem(
+  doc: ClaimDocument,
+  verification: ClaimItemVerificationInfo
+): ApprovalItem {
+  return {
+    status: verification.status,
+    isRequired: doc.isRequired,
+    revisionRequestedBefore: verification.revisionRequestedBefore,
+    hasFile: doc.files.length > 0,
+  };
+}
+
+/** Pengingat dokumen opsional yang belum ada filenya; tidak pernah menahan. */
+function OptionalDocumentReminders({ names }: { names: string[] }) {
+  if (names.length === 0) return null;
+  return (
+    <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2.5 space-y-1">
+      {names.map((name) => (
+        <p key={name} className="text-xs text-sky-200">
+          {optionalDocumentReminder(name)}
+        </p>
+      ))}
+    </div>
+  );
+}
 
 function ClaimItemStatusBadge({ status }: { status: ClaimItemVerificationInfo["status"] }) {
   const cfg = ITEM_STATUS_CONFIG[status];
@@ -1314,10 +1368,10 @@ export function ClaimChecklistSection({
   const fulfilledCount = requiredDocuments.filter(isFulfilled).length;
   const totalCount = requiredDocuments.length;
 
-  const verifiableItems = [
-    ...documents.map((d) => d.verification).filter((v): v is ClaimItemVerificationInfo => v !== null),
-    ...(claimAmountVerification ? [claimAmountVerification] : []),
-  ];
+  // Dokumen opsional yang tidak menahan Approve tidak ikut dihitung.
+  const verifiableItems = claimApprovalItems(documents, claimAmountVerification).filter(
+    (v) => v.status === "accepted" || claimItemHoldsApproval(v)
+  );
   const acceptedCount = verifiableItems.filter((v) => v.status === "accepted").length;
 
   return (
@@ -1403,13 +1457,20 @@ export function ClaimChecklistSection({
           // Fase 5: bagi Finance/admin, item terkunci yang belum ada filenya
           // "Menunggu dari Pusat" — bukan keterlambatan cabang — dan belum
           // bisa di-Accept. Tampilan cabang (keterangan "menunggu Pusat" di
-          // samping nama dokumen) tidak berubah.
+          // samping nama dokumen) tidak berubah. Dokumen opsional boleh
+          // di-Accept tanpa file.
           const awaitingPusat =
             locked &&
+            doc.isRequired &&
             !hasFiles &&
             !isDistributor &&
             !!doc.verification &&
             doc.verification.status !== "accepted";
+          const optionalNotHolding =
+            canVerifyItems &&
+            !!doc.verification &&
+            doc.verification.status !== "accepted" &&
+            !claimItemHoldsApproval(documentApprovalItem(doc, doc.verification));
 
           return (
             <div
@@ -1460,7 +1521,11 @@ export function ClaimChecklistSection({
                     Diunggah oleh Pusat
                   </span>
                 )}
-                {locked && !mayUploadLocked && !fulfilled && !awaitingPusat && (
+                {locked &&
+                  !mayUploadLocked &&
+                  !fulfilled &&
+                  !awaitingPusat &&
+                  (doc.isRequired || doc.verification?.status === "revision_requested") && (
                   <span className="text-[10px] rounded-full px-1.5 py-0.5 border whitespace-nowrap text-amber-400 border-amber-500/30 bg-amber-500/10">
                     menunggu Pusat
                   </span>
@@ -1490,6 +1555,13 @@ export function ClaimChecklistSection({
                 />
               )}
               </div>
+
+              {optionalNotHolding && (
+                <p className="mt-2 ml-7 text-[11px] text-slate-500">
+                  Belum ada file — tidak menahan Approve Klaim. Minta Revisi bila tokonya ternyata
+                  wajib punya dokumen ini.
+                </p>
+              )}
 
               {revisionOpen && (
                 <p className="mt-2 ml-7 text-[11px] text-amber-400">
@@ -1665,6 +1737,7 @@ function SubmitKlaimDialog({
   draft,
   requestedBudget,
   missingDocs,
+  optionalDocs,
   open,
   onOpenChange,
 }: {
@@ -1677,6 +1750,8 @@ function SubmitKlaimDialog({
   requestedBudget: number;
   /** Dokumen wajib yang belum ada filenya. */
   missingDocs: string[];
+  /** Dokumen opsional yang belum ada filenya (pengingat). */
+  optionalDocs: string[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -1784,6 +1859,7 @@ function SubmitKlaimDialog({
               </p>
             </div>
           )}
+          <OptionalDocumentReminders names={optionalDocs} />
 
           <DialogFooter>
             <Button
@@ -2602,6 +2678,7 @@ function ForwardToFinanceDialog({
   draft,
   requestedBudget,
   missingBranchDocs,
+  optionalDocs,
   pusatDocumentMissing,
   open,
   onOpenChange,
@@ -2615,6 +2692,8 @@ function ForwardToFinanceDialog({
   requestedBudget: number;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan). */
   missingBranchDocs: string[];
+  /** Dokumen opsional yang belum ada filenya (pengingat). */
+  optionalDocs: string[];
   /** Surat Pengantar Klaim diwajibkan kategori tetapi belum diunggah (pemblokir). */
   pusatDocumentMissing: boolean;
   open: boolean;
@@ -2745,6 +2824,7 @@ function ForwardToFinanceDialog({
               </p>
             </div>
           )}
+          <OptionalDocumentReminders names={optionalDocs} />
 
           <DialogFooter>
             <Button
@@ -2779,6 +2859,7 @@ export function RealizationsSection({
   submitKlaimDraft = null,
   canSendToPusat = false,
   sendToPusatMissingDocs = [],
+  submitKlaimOptionalDocs = [],
   canCancelKlaim,
   canApproveClaim,
   approveClaimReady,
@@ -2806,6 +2887,8 @@ export function RealizationsSection({
   canSendToPusat?: boolean;
   /** Dokumen wajib cabang yang belum ada filenya (peringatan di dialog). */
   sendToPusatMissingDocs?: string[];
+  /** Dokumen opsional yang belum ada filenya (pengingat di dialog Submit Klaim). */
+  submitKlaimOptionalDocs?: string[];
   canCancelKlaim: boolean;
   canApproveClaim: boolean;
   approveClaimReady: boolean;
@@ -3098,6 +3181,7 @@ export function RealizationsSection({
         draft={submitKlaimDraft}
         requestedBudget={campaign.requested_budget}
         missingDocs={sendToPusatMissingDocs}
+        optionalDocs={submitKlaimOptionalDocs}
         open={submitKlaimOpen}
         onOpenChange={setSubmitKlaimOpen}
       />
@@ -3738,6 +3822,7 @@ export function CampaignDetailClient({
   otherClaimDocuments = [],
   claimActivityMissing = false,
   nextCycleMissingDocs = null,
+  nextCycleOptionalDocs = null,
   claimAmountVerification,
   claimEvents,
   claimHolderCandidates,
@@ -3937,6 +4022,11 @@ export function CampaignDetailClient({
     claimDocuments
       .filter((d) => d.isRequired && d.files.length === 0 && !d.specialUpload?.locked)
       .map((d) => d.name);
+  // Dokumen opsional yang belum ada filenya: pengingat di dialog Teruskan ke
+  // Finance dan Submit Klaim, tidak menahan.
+  const optionalDocsWithoutFile =
+    nextCycleOptionalDocs ??
+    claimDocuments.filter((d) => !d.isRequired && d.files.length === 0).map((d) => d.name);
   const isAtPusat = campaign.status === "pusat_review";
   // Fase 3: petugas Pusat efektif (atau admin) mengisi invoice dan meneruskan
   // klaim ke Finance. Akun Pusat lain tidak melihat tombolnya. Server
@@ -4023,15 +4113,12 @@ export function CampaignDetailClient({
     campaign.status === "claim_submitted";
 
   // Gate for the Approve Klaim button: every item (documents + nominal) must
-  // be accepted. An empty list also isn't "ready" — it means the per-item
-  // rows haven't been created yet for this claim (mirrors the server-side
-  // check in approveClaimAction).
-  const claimItems = [
-    ...claimDocuments.map((d) => d.verification).filter((v): v is ClaimItemVerificationInfo => v !== null),
-    ...(claimAmountVerification ? [claimAmountVerification] : []),
-  ];
-  const approveClaimReady =
-    claimItems.length > 0 && claimItems.every((v) => v.status === "accepted");
+  // be accepted, except optional documents that don't hold it up. An empty
+  // list also isn't "ready" — it means the per-item rows haven't been created
+  // yet for this claim (mirrors the server-side check in approveClaimAction).
+  const approveClaimReady = claimApprovalReady(
+    claimApprovalItems(claimDocuments, claimAmountVerification)
+  );
 
   const canMarkReadyToPay =
     ["finance", "admin", "superadmin"].includes(userRole) &&
@@ -4596,6 +4683,7 @@ export function CampaignDetailClient({
           draft={claimInvoiceDraft}
           requestedBudget={campaign.requested_budget}
           missingBranchDocs={forwardMissingBranchDocs}
+          optionalDocs={optionalDocsWithoutFile}
           pusatDocumentMissing={pusatDocumentMissing}
           open={forwardOpen}
           onOpenChange={setForwardOpen}
@@ -4934,6 +5022,7 @@ export function CampaignDetailClient({
           submitKlaimDraft={canSubmitKlaim ? claimInvoiceDraft : null}
           canSendToPusat={canSendToPusat}
           sendToPusatMissingDocs={sendToPusatMissingDocs}
+          submitKlaimOptionalDocs={optionalDocsWithoutFile}
           canCancelKlaim={canCancelKlaim}
           canApproveClaim={canApproveClaim}
           approveClaimReady={approveClaimReady}

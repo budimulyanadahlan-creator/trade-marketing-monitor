@@ -77,6 +77,8 @@ export type ClaimItemVerificationInfo = {
   note: string | null;
   actorName: string | null;
   decidedAt: string | null;
+  /** Finance pernah meminta revisi atas item ini pada siklus klaim berjalan. */
+  revisionRequestedBefore: boolean;
 };
 
 export type ClaimDocument = {
@@ -219,6 +221,7 @@ type ClaimItemRow = {
   status: ClaimItemStatus;
   note: string | null;
   decided_at: string | null;
+  revision_requested_before: boolean;
   actor: { full_name: string } | null;
 };
 
@@ -707,7 +710,7 @@ export default async function CampaignDetailPage({ params }: Props) {
           .from("claim_item_verifications")
           // Item dibuat database saat klaim sampai ke Finance (migrasi 107).
           // Halaman ini tidak pernah menambah atau mengurangi item.
-          .select("id, item_type, document_type_id, status, note, decided_at, actor:actor_id(full_name)")
+          .select("id, item_type, document_type_id, status, note, decided_at, revision_requested_before, actor:actor_id(full_name)")
           .eq("campaign_id", id)
       : Promise.resolve({ data: [] as unknown as ClaimItemRow[] }),
     // Klien sistem: hak baca item verifikasi lebih sempit daripada hak baca
@@ -812,6 +815,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       note: row.note,
       actorName: row.actor?.full_name ?? null,
       decidedAt: row.decided_at,
+      revisionRequestedBefore: row.revision_requested_before,
     };
     if (row.item_type === "amount") {
       claimAmountVerification = info;
@@ -829,6 +833,8 @@ export default async function CampaignDetailPage({ params }: Props) {
   // Dokumen wajib siklus berikutnya yang belum ada filenya: hanya untuk SKP
   // Dibayar, yang checklist-nya masih menampilkan siklus yang sudah lunas.
   let nextCycleMissingDocs: string[] | null = null;
+  // Dokumen opsional siklus berikutnya yang belum ada filenya (pengingat).
+  let nextCycleOptionalDocs: string[] | null = null;
 
   if (wantsClaimDocuments) {
     const files = (filesRaw ?? []) as unknown as CampaignFileWithUploader[];
@@ -930,20 +936,28 @@ export default async function CampaignDetailPage({ params }: Props) {
       }));
 
     if (campaign.status === "paid") {
-      nextCycleMissingDocs = activityDocumentList(campaign.claim_activity_id, activityDocuments)
-        .filter(
+      const withoutFile = activityDocumentList(
+        campaign.claim_activity_id,
+        activityDocuments
+      ).filter((d) => !claimFilesByDocType.has(d.documentTypeId));
+      const sortedNames = (list: typeof withoutFile) =>
+        list
+          .map((d) => d.documentTypeId)
+          .sort(byOrder)
+          .map((documentTypeId) => documentTypes.get(documentTypeId)?.name ?? "Dokumen");
+
+      nextCycleMissingDocs = sortedNames(
+        withoutFile.filter(
           (d) =>
             d.isRequired &&
-            !claimFilesByDocType.has(d.documentTypeId) &&
             // Dokumen terkunci adalah tugas Pusat.
             effectiveSpecialUploaderIds(
               uploaderCampaign,
               appointedByDocType.get(d.documentTypeId) ?? []
             ).length === 0
         )
-        .map((d) => d.documentTypeId)
-        .sort(byOrder)
-        .map((documentTypeId) => documentTypes.get(documentTypeId)?.name ?? "Dokumen");
+      );
+      nextCycleOptionalDocs = sortedNames(withoutFile.filter((d) => !d.isRequired));
     }
   }
 
@@ -1090,6 +1104,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       otherClaimDocuments={otherClaimDocuments}
       claimActivityMissing={activityMissing}
       nextCycleMissingDocs={nextCycleMissingDocs}
+      nextCycleOptionalDocs={nextCycleOptionalDocs}
       claimAmountVerification={claimAmountVerification}
       claimEvents={claimEvents}
       claimHolderCandidates={claimHolderCandidates}

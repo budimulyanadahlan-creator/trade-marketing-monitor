@@ -307,6 +307,12 @@ begin
   -- ============================================================
   perform public.send_claim_to_pusat(v_skp, v_cabang);
   perform public.forward_claim_to_finance(v_skp, v_pusat, 'INV-092-R2', 1250000, v_today);
+  -- Migrasi 108: Terverifikasi hanya bila semua item di-Accept.
+  update public.claim_item_verifications set status = 'accepted' where campaign_id = v_skp;
+  insert into public.claim_item_verifications (campaign_id, item_type, status)
+  select v_skp, 'amount', 'accepted'
+   where not exists (select 1 from public.claim_item_verifications
+                      where campaign_id = v_skp and item_type = 'amount');
   update public.campaigns set status = 'claim_verified' where id = v_skp;
   v_caught := false;
   begin
