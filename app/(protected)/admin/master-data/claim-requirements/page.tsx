@@ -13,6 +13,9 @@ export default async function ClaimRequirementsPage() {
     { data: uploaders },
     { data: pusatAccounts },
     { data: distributors },
+    { data: activities },
+    { data: activityCategories },
+    { data: activityDocuments },
   ] = await Promise.all([
     supabase.from("claim_document_types").select("*").order("sort_order"),
     supabase.from("promotion_categories").select("*").order("name"),
@@ -25,6 +28,9 @@ export default async function ClaimRequirementsPage() {
       .eq("distributor_scope", "pusat")
       .order("full_name"),
     supabase.from("distributors").select("id, name"),
+    supabase.from("claim_activities").select("*").eq("is_active", true).order("sort_order"),
+    supabase.from("claim_activity_categories").select("*"),
+    supabase.from("claim_activity_documents").select("*"),
   ]);
 
   // Akun yang sudah ditunjuk tetapi tidak lagi distributor Pusat tetap harus
@@ -50,6 +56,9 @@ export default async function ClaimRequirementsPage() {
       documentTypes={documentTypes ?? []}
       categories={categories ?? []}
       requirements={requirements ?? []}
+      activities={activities ?? []}
+      activityCategories={activityCategories ?? []}
+      activityDocuments={activityDocuments ?? []}
       uploaders={uploaders ?? []}
       uploaderAccounts={uploaderAccounts}
     />

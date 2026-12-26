@@ -27,7 +27,15 @@ import {
 } from "@/components/ui/dialog";
 import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import type { ClaimDocumentTypeRow, ClaimRequirementRow, PromotionCategoryRow } from "@/types/database";
+import type {
+  ClaimActivityCategoryRow,
+  ClaimActivityDocumentRow,
+  ClaimActivityRow,
+  ClaimDocumentTypeRow,
+  ClaimRequirementRow,
+  PromotionCategoryRow,
+} from "@/types/database";
+import { ClaimActivitiesSection } from "./claim-activities-section";
 import {
   SPECIAL_UPLOADER_MESSAGES,
   allSpecialUploadersInactive,
@@ -215,7 +223,7 @@ function DeleteDocumentTypeButton({ id, name }: { id: string; name: string }) {
         <p className="text-sm text-slate-400">
           Yakin ingin menghapus{" "}
           <span className="font-medium text-slate-200">{name}</span>? Tidak dapat dihapus jika
-          masih digunakan oleh syarat klaim atau checklist aktif.
+          masih digunakan oleh aktivitas klaim, syarat klaim, atau checklist aktif.
         </p>
         <DialogFooter className="pt-2">
           <Button variant="outline" onClick={() => setOpen(false)} disabled={isPending}>
@@ -349,12 +357,18 @@ export function ClaimRequirementsTable({
   documentTypes,
   categories,
   requirements,
+  activities,
+  activityCategories,
+  activityDocuments,
   uploaders,
   uploaderAccounts,
 }: {
   documentTypes: ClaimDocumentTypeRow[];
   categories: PromotionCategoryRow[];
   requirements: ClaimRequirementRow[];
+  activities: ClaimActivityRow[];
+  activityCategories: ClaimActivityCategoryRow[];
+  activityDocuments: ClaimActivityDocumentRow[];
   uploaders: { document_type_id: string; user_id: string }[];
   uploaderAccounts: UploaderAccount[];
 }) {
@@ -468,12 +482,22 @@ export function ClaimRequirementsTable({
         </div>
       </div>
 
-      {/* ── Sub-bagian 2: Mapping per Kategori Promosi ── */}
+      {/* ── Sub-bagian 2: Dokumen per Aktivitas Klaim ── */}
+      <ClaimActivitiesSection
+        activities={activities}
+        activityCategories={activityCategories}
+        activityDocuments={activityDocuments}
+        categories={categories}
+        documentTypes={documentTypes}
+      />
+
+      {/* ── Sub-bagian 3: Mapping per Kategori Promosi ── */}
       <div className="space-y-4">
         <div>
           <h2 className="text-lg font-semibold text-slate-100">Mapping per Kategori Promosi</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Tentukan dokumen mana yang wajib dipenuhi untuk setiap kategori promosi.
+            Tentukan dokumen mana yang wajib dipenuhi untuk setiap kategori promosi. Daftar inilah
+            yang dipakai checklist dan verifikasi klaim saat ini.
           </p>
         </div>
 

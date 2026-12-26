@@ -306,6 +306,31 @@ export type ClaimRequirementRow = {
   created_at: string;
 };
 
+// Aktivitas klaim (migrasi 104): menentukan daftar dokumen klaim sebuah SKP.
+export type ClaimActivityRow = {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+};
+
+export type ClaimActivityCategoryRow = {
+  id: string;
+  promotion_category_id: string;
+  claim_activity_id: string;
+  created_at: string;
+};
+
+export type ClaimActivityDocumentRow = {
+  id: string;
+  claim_activity_id: string;
+  document_type_id: string;
+  /** true = wajib, false = opsional. */
+  is_required: boolean;
+  created_at: string;
+};
+
 export type DistributorClaimChecklistRow = {
   id: string;
   campaign_id: string;
@@ -1194,6 +1219,54 @@ export type Database = {
           },
           {
             foreignKeyName: "claim_requirements_document_type_id_fkey";
+            columns: ["document_type_id"];
+            isOneToOne: false;
+            referencedRelation: "claim_document_types";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      claim_activities: {
+        Row: ClaimActivityRow;
+        Insert: { id?: string; name: string; sort_order: number; is_active?: boolean; created_at?: string };
+        Update: Partial<Omit<ClaimActivityRow, "id" | "created_at">>;
+        Relationships: [];
+      };
+      claim_activity_categories: {
+        Row: ClaimActivityCategoryRow;
+        Insert: { id?: string; promotion_category_id: string; claim_activity_id: string; created_at?: string };
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "claim_activity_categories_promotion_category_id_fkey";
+            columns: ["promotion_category_id"];
+            isOneToOne: false;
+            referencedRelation: "promotion_categories";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "claim_activity_categories_claim_activity_id_fkey";
+            columns: ["claim_activity_id"];
+            isOneToOne: false;
+            referencedRelation: "claim_activities";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      claim_activity_documents: {
+        Row: ClaimActivityDocumentRow;
+        Insert: { id?: string; claim_activity_id: string; document_type_id: string; is_required?: boolean; created_at?: string };
+        Update: Partial<Pick<ClaimActivityDocumentRow, "is_required">>;
+        Relationships: [
+          {
+            foreignKeyName: "claim_activity_documents_claim_activity_id_fkey";
+            columns: ["claim_activity_id"];
+            isOneToOne: false;
+            referencedRelation: "claim_activities";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "claim_activity_documents_document_type_id_fkey";
             columns: ["document_type_id"];
             isOneToOne: false;
             referencedRelation: "claim_document_types";
