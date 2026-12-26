@@ -9,7 +9,6 @@ export default async function ClaimRequirementsPage() {
   const [
     { data: documentTypes },
     { data: categories },
-    { data: requirements },
     { data: uploaders },
     { data: pusatAccounts },
     { data: distributors },
@@ -19,7 +18,6 @@ export default async function ClaimRequirementsPage() {
   ] = await Promise.all([
     supabase.from("claim_document_types").select("*").order("sort_order"),
     supabase.from("promotion_categories").select("*").order("name"),
-    supabase.from("claim_requirements").select("*"),
     supabase.from("claim_document_type_uploaders").select("document_type_id, user_id"),
     supabase
       .from("users")
@@ -55,7 +53,6 @@ export default async function ClaimRequirementsPage() {
     <ClaimRequirementsTable
       documentTypes={documentTypes ?? []}
       categories={categories ?? []}
-      requirements={requirements ?? []}
       activities={activities ?? []}
       activityCategories={activityCategories ?? []}
       activityDocuments={activityDocuments ?? []}

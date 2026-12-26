@@ -57,6 +57,7 @@ const { computeLockedChecklistCleanup, LOCKED_CHECKLIST_CLEANUP_STATUSES } = awa
 );
 const { computeSpecialUploaderWorklist, SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS } =
   await import("@/lib/claim-document-worklist");
+const { claimDocumentLists } = await import("@/lib/claim-document-list");
 const { isActiveSpecialUploader } = await import("@/lib/claim-document-uploaders");
 
 const STATUS_LABELS = {
@@ -117,12 +118,12 @@ async function loadState(sb, simulated = []) {
     return { appointments, appointedByDocType, docTypeNames, docTypeIds, campaigns: [] };
   }
 
-  const [campaignRows, checklists, files, itemVerifications, requirements] = await Promise.all([
+  const [campaignRows, checklists, files, itemVerifications, activityDocuments] = await Promise.all([
     fetchAll(() =>
       sb
         .from("campaigns")
         .select(
-          "id, skp_number, name, status, is_national, parent_campaign_id, distributor_id, promotion_category_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+          "id, skp_number, name, status, is_national, parent_campaign_id, distributor_id, claim_activity_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
         )
         .in("status", LOCKED_CHECKLIST_CLEANUP_STATUSES)
         .order("id")
@@ -145,14 +146,14 @@ async function loadState(sb, simulated = []) {
     fetchAll(() =>
       sb
         .from("claim_item_verifications")
-        .select("id, campaign_id, document_type_id, status")
+        .select("id, campaign_id, document_type_id, status, is_required")
         .in("document_type_id", docTypeIds)
         .order("id")
     ),
     fetchAll(() =>
       sb
-        .from("claim_requirements")
-        .select("id, promotion_category_id, document_type_id")
+        .from("claim_activity_documents")
+        .select("id, claim_activity_id, document_type_id, is_required")
         .in("document_type_id", docTypeIds)
         .order("id")
     ),
@@ -171,7 +172,7 @@ async function loadState(sb, simulated = []) {
     checklists,
     files,
     itemVerifications,
-    requirements,
+    documentLists: claimDocumentLists({ campaigns, activityDocuments, items: itemVerifications }),
   };
 }
 
@@ -396,7 +397,7 @@ async function main() {
     }
     if (missing.length) {
       console.log(
-        "  Tidak di daftar kerja (dokumen tidak wajib untuk kategorinya, sudah ada file, status berubah, atau di luar grup akun ini):"
+        "  Tidak di daftar kerja (dokumen tidak wajib untuk aktivitasnya, sudah ada file, status berubah, atau di luar grup akun ini):"
       );
       printTargets(missing);
     }

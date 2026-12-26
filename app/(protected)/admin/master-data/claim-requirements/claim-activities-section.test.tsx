@@ -33,7 +33,7 @@ describe("ClaimActivitiesSection", () => {
 
     expect(screen.getByText("Trade Promo Fund")).toBeTruthy();
     expect(screen.getByText(/Kategori tanpa aktivitas klaim: POSM/)).toBeTruthy();
-    expect(screen.getByText(/Daftar ini belum dipakai/)).toBeTruthy();
+    expect(screen.getByText(/Klaim yang sudah\s+di Finance tetap memakai daftar/)).toBeTruthy();
     expect(screen.getAllByText("Opsional")).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: /Atur Dokumen/ }));

@@ -48,6 +48,13 @@ import {
   type ClaimActivityCategoryJoin,
   type ClaimActivityOption,
 } from "@/lib/claim-activities";
+import {
+  activityDocumentList,
+  claimActivityMissing,
+  claimDocumentLists,
+  documentTypesOutsideList,
+  isClaimAtFinance,
+} from "@/lib/claim-document-list";
 import type { CampaignRow, CampaignClaimActivityChangeRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
 export type ClaimDocumentFile = {
@@ -75,6 +82,8 @@ export type ClaimItemVerificationInfo = {
 export type ClaimDocument = {
   documentTypeId: string;
   name: string;
+  /** false = opsional: tampil berlabel, tidak dihitung dalam kesiapan. */
+  isRequired: boolean;
   isFulfilled: boolean;
   files: ClaimDocumentFile[];
   verification: ClaimItemVerificationInfo | null;
@@ -83,6 +92,13 @@ export type ClaimDocument = {
    * khusus efektif pada SKP ini ("terkunci"), dilihat dari akun yang login.
    */
   specialUpload?: SpecialDocumentAccess;
+};
+
+/** File klaim yang jenis dokumennya tidak (lagi) diminta: bagian "Dokumen lain". */
+export type OtherClaimDocument = {
+  documentTypeId: string;
+  name: string;
+  files: ClaimDocumentFile[];
 };
 
 /**
@@ -177,6 +193,7 @@ type NationalChildRaw = {
 
 type CampaignFileWithUploader = CampaignFileRow & {
   uploader: { full_name: string } | null;
+  document_type: { name: string; sort_order: number } | null;
 };
 
 type ApprovalHistoryWithActor =ApprovalHistoryRow & {
@@ -205,8 +222,9 @@ type ClaimItemRow = {
   actor: { full_name: string } | null;
 };
 
-type ClaimRequirementRow = {
-  document_type_id: string;
+type ClaimDocumentRow = {
+  document_type_id: string | null;
+  is_required: boolean;
   claim_document_types: { name: string; sort_order: number } | null;
 };
 
@@ -271,7 +289,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       .single(),
     supabase
       .from("campaign_files")
-      .select("*, uploader:uploaded_by(full_name)")
+      .select("*, uploader:uploaded_by(full_name), document_type:claim_document_types(name, sort_order)")
       .eq("campaign_id", id)
       .order("uploaded_at"),
     supabase
@@ -631,6 +649,7 @@ export default async function CampaignDetailPage({ params }: Props) {
   // 18) — RLS still scopes their view to campaigns they created.
   const showClaimSection = ["distributor", "admin", "superadmin", "finance", "manager", "user"].includes(userRole);
   let claimDocuments: ClaimDocument[] = [];
+  let otherClaimDocuments: OtherClaimDocument[] = [];
 
   // Per-item verification (Phase 2): status/note/actor per document, plus
   // one row for the nominal claim amount (item_type = 'amount').
@@ -640,14 +659,24 @@ export default async function CampaignDetailPage({ params }: Props) {
   const verificationByDocType = new Map<string, ClaimItemVerificationInfo>();
   let claimAmountVerification: ClaimItemVerificationInfo | null = null;
 
-  // Batch 2: item verifications, claim requirements and the distributor's
-  // checklist are all independent of each other (each only needs `id` and/or
-  // campaign.promotion_category_id, both already known from Batch 1) — one
-  // more round-trip instead of two sequential ones.
+  // Batch 2: item verifications, the claim document list and the
+  // distributor's checklist are all independent of each other (each only
+  // needs columns already known from Batch 1) — one more round-trip instead
+  // of two sequential ones.
   const wantsItemVerifications = showClaimSection && ITEM_VERIFICATION_STATUSES.includes(campaign.status);
   // SKP induk nasional tidak punya checklist — checklist ada di klaim turunan.
-  const wantsClaimRequirements =
-    showClaimSection && !!campaign.promotion_category_id && !campaign.is_national;
+  const wantsClaimDocuments = showClaimSection && !campaign.is_national;
+  // Aktivitas Klaim Fase 6: aturannya di lib/claim-document-list.ts. Dibayar
+  // butuh keduanya: item siklus yang selesai, dan daftar siklus berikutnya.
+  const claimAtFinance = isClaimAtFinance(campaign.status);
+  const wantsActivityDocuments =
+    wantsClaimDocuments &&
+    !!campaign.claim_activity_id &&
+    (!claimAtFinance || campaign.status === "paid");
+  const wantsActivityChoices =
+    !campaign.claim_activity_id &&
+    !!campaign.promotion_category_id &&
+    ["approved", "ongoing", "pusat_review", "paid"].includes(campaign.status);
 
   // claim_submitted: tombol Tarik ke Pusat untuk petugas Pusat (Fase 5).
   const PUSAT_STAGE_STATUSES: CampaignStatus[] = [
@@ -664,7 +693,9 @@ export default async function CampaignDetailPage({ params }: Props) {
 
   const [
     { data: itemsRaw },
-    { data: requirementsRaw },
+    { data: storedDocumentsRaw },
+    { data: activityDocumentsRaw },
+    { data: activityChoicesRaw },
     { data: checklistsRaw },
     appointedByDocType,
     pusatOfficerIdList,
@@ -674,23 +705,34 @@ export default async function CampaignDetailPage({ params }: Props) {
     wantsItemVerifications
       ? supabase
           .from("claim_item_verifications")
-          // Item rows are created when the claim is submitted
-          // (submitKlaimAction, app/actions/realizations.ts). This page used
-          // to also self-heal here on every load as a safety net for claims
-          // that predated this feature — those have all been backfilled
-          // (scripts/backfill-claim-item-verifications.js,
-          // plans/perf-skp-pages.md Fase 0), so that per-load call was
-          // removed.
+          // Item dibuat database saat klaim sampai ke Finance (migrasi 107).
+          // Halaman ini tidak pernah menambah atau mengurangi item.
           .select("id, item_type, document_type_id, status, note, decided_at, actor:actor_id(full_name)")
           .eq("campaign_id", id)
       : Promise.resolve({ data: [] as unknown as ClaimItemRow[] }),
-    wantsClaimRequirements
+    // Klien sistem: hak baca item verifikasi lebih sempit daripada hak baca
+    // SKP, sedangkan daftar dokumen boleh dilihat siapa pun yang lolos RLS
+    // SKP-nya di atas. Keputusan dan catatan Finance tetap lewat query RLS.
+    wantsClaimDocuments && claimAtFinance
+      ? createAdminClient()
+          .from("claim_item_verifications")
+          .select("document_type_id, is_required, claim_document_types(name, sort_order)")
+          .eq("campaign_id", id)
+          .eq("item_type", "document")
+      : Promise.resolve({ data: [] as unknown as ClaimDocumentRow[] }),
+    wantsActivityDocuments
       ? supabase
-          .from("claim_requirements")
-          .select("document_type_id, claim_document_types(name, sort_order)")
+          .from("claim_activity_documents")
+          .select("document_type_id, is_required, claim_document_types(name, sort_order)")
+          .eq("claim_activity_id", campaign.claim_activity_id!)
+      : Promise.resolve({ data: [] as unknown as ClaimDocumentRow[] }),
+    wantsActivityChoices
+      ? supabase
+          .from("claim_activity_categories")
+          .select(CLAIM_ACTIVITY_OPTIONS_SELECT)
           .eq("promotion_category_id", campaign.promotion_category_id!)
-      : Promise.resolve({ data: [] as unknown as ClaimRequirementRow[] }),
-    wantsClaimRequirements
+      : Promise.resolve({ data: [] as unknown as ClaimActivityCategoryJoin[] }),
+    wantsClaimDocuments
       ? supabase
           .from("distributor_claim_checklists")
           .select("document_type_id, is_fulfilled")
@@ -699,7 +741,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     // Pengunggah Khusus Fase 2: semua penunjukan (tabel kecil) — klien sistem,
     // karena distributor tidak selalu boleh membaca baris akun lain. Gagal
     // baca hanya memengaruhi tampilan; server tetap menegakkan aturannya.
-    wantsClaimRequirements
+    wantsClaimDocuments
       ? fetchAppointedUploadersByDocType(createAdminClient()).catch(
           () => new Map<string, AppointedUploader[]>()
         )
@@ -778,18 +820,49 @@ export default async function CampaignDetailPage({ params }: Props) {
     }
   }
 
-  if (requirementsRaw && requirementsRaw.length > 0) {
-    const docs = requirementsRaw
-      .map((r) => {
-        const dt = r.claim_document_types as { name: string; sort_order: number } | null;
-        return {
-          documentTypeId: r.document_type_id,
-          name: dt?.name ?? "",
-          sortOrder: dt?.sort_order ?? 999,
-        };
-      })
+  const activityMissing = claimActivityMissing(
+    claimActivityOptionsByCategory(
+      (activityChoicesRaw ?? []) as unknown as ClaimActivityCategoryJoin[]
+    )[campaign.promotion_category_id ?? ""],
+    campaign.claim_activity_id
+  );
+  // Dokumen wajib siklus berikutnya yang belum ada filenya: hanya untuk SKP
+  // Dibayar, yang checklist-nya masih menampilkan siklus yang sudah lunas.
+  let nextCycleMissingDocs: string[] | null = null;
+
+  if (wantsClaimDocuments) {
+    const files = (filesRaw ?? []) as unknown as CampaignFileWithUploader[];
+    const storedRows = (storedDocumentsRaw ?? []) as unknown as ClaimDocumentRow[];
+    const activityRows = (activityDocumentsRaw ?? []) as unknown as ClaimDocumentRow[];
+    const documentTypes = new Map<string, { name: string; sort_order: number }>();
+    for (const row of [...storedRows, ...activityRows]) {
+      if (row.document_type_id && row.claim_document_types) {
+        documentTypes.set(row.document_type_id, row.claim_document_types);
+      }
+    }
+    for (const f of files) {
+      if (f.document_type_id && f.document_type) {
+        documentTypes.set(f.document_type_id, f.document_type);
+      }
+    }
+    const byOrder = (a: string, b: string) =>
+      (documentTypes.get(a)?.sort_order ?? 999) - (documentTypes.get(b)?.sort_order ?? 999);
+
+    const activityDocuments = activityRows.map((r) => ({
+      claim_activity_id: campaign.claim_activity_id!,
+      document_type_id: r.document_type_id!,
+      is_required: r.is_required,
+    }));
+    const documentList =
+      claimDocumentLists({
+        campaigns: [campaign],
+        activityDocuments,
+        items: storedRows.map((r) => ({ campaign_id: id, ...r })),
+      }).get(id) ?? [];
+    const docs = documentList
+      .map((d) => ({ ...d, name: documentTypes.get(d.documentTypeId)?.name ?? "" }))
       .filter((d) => d.name)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
+      .sort((a, b) => byOrder(a.documentTypeId, b.documentTypeId));
 
     // Fase 8: checklist satu baris per SKP + jenis dokumen, sama untuk
     // distributor (semua akun perusahaan) dan Finance/admin.
@@ -806,7 +879,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     // filesRaw is already ordered by uploaded_at, so the last entry pushed
     // per document type is the most recent one.
     const claimFilesByDocType = new Map<string, ClaimDocumentFile[]>();
-    for (const f of (filesRaw ?? []) as unknown as CampaignFileWithUploader[]) {
+    for (const f of files) {
       if (!f.document_type_id) continue;
       const list = claimFilesByDocType.get(f.document_type_id) ?? [];
       list.push({
@@ -837,12 +910,41 @@ export default async function CampaignDetailPage({ params }: Props) {
       return {
         documentTypeId: d.documentTypeId,
         name: d.name,
+        isRequired: d.isRequired,
         isFulfilled: fulfilledMap.get(d.documentTypeId) ?? false,
         files: claimFilesByDocType.get(d.documentTypeId) ?? [],
         verification: verificationByDocType.get(d.documentTypeId) ?? null,
         ...(special.locked ? { specialUpload: special } : {}),
       };
     });
+
+    otherClaimDocuments = documentTypesOutsideList(
+      files.map((f) => f.document_type_id),
+      documentList
+    )
+      .sort(byOrder)
+      .map((documentTypeId) => ({
+        documentTypeId,
+        name: documentTypes.get(documentTypeId)?.name ?? "Dokumen",
+        files: claimFilesByDocType.get(documentTypeId) ?? [],
+      }));
+
+    if (campaign.status === "paid") {
+      nextCycleMissingDocs = activityDocumentList(campaign.claim_activity_id, activityDocuments)
+        .filter(
+          (d) =>
+            d.isRequired &&
+            !claimFilesByDocType.has(d.documentTypeId) &&
+            // Dokumen terkunci adalah tugas Pusat.
+            effectiveSpecialUploaderIds(
+              uploaderCampaign,
+              appointedByDocType.get(d.documentTypeId) ?? []
+            ).length === 0
+        )
+        .map((d) => d.documentTypeId)
+        .sort(byOrder)
+        .map((documentTypeId) => documentTypes.get(documentTypeId)?.name ?? "Dokumen");
+    }
   }
 
   // Budget AA untuk approver: sisa terkini + selisih jika campaign melebihi.
@@ -985,6 +1087,9 @@ export default async function CampaignDetailPage({ params }: Props) {
       realizations={realizations}
       distributorReceipts={distributorReceipts}
       claimDocuments={claimDocuments}
+      otherClaimDocuments={otherClaimDocuments}
+      claimActivityMissing={activityMissing}
+      nextCycleMissingDocs={nextCycleMissingDocs}
       claimAmountVerification={claimAmountVerification}
       claimEvents={claimEvents}
       claimHolderCandidates={claimHolderCandidates}

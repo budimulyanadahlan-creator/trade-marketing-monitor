@@ -435,6 +435,8 @@ export type ClaimItemVerificationRow = {
   item_type: ClaimItemType;
   // NULL hanya untuk item_type = 'amount'.
   document_type_id: string | null;
+  // Sifat dokumen saat klaim sampai ke Finance (migrasi 107). Item nominal: true.
+  is_required: boolean;
   status: ClaimItemStatus;
   note: string | null;
   actor_id: string | null;
@@ -1047,6 +1049,13 @@ export type Database = {
             isOneToOne: false;
             referencedRelation: "campaigns";
             referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "campaign_files_document_type_id_fkey";
+            columns: ["document_type_id"];
+            isOneToOne: false;
+            referencedRelation: "claim_document_types";
+            referencedColumns: ["id"];
           }
         ];
       };
@@ -1426,9 +1435,10 @@ export type Database = {
         Row: ClaimItemVerificationRow;
         Insert: Omit<
           ClaimItemVerificationRow,
-          "id" | "created_at" | "updated_at" | "note" | "actor_id" | "decided_at"
+          "id" | "created_at" | "updated_at" | "note" | "actor_id" | "decided_at" | "is_required"
         > & {
           id?: string;
+          is_required?: boolean;
           created_at?: string;
           updated_at?: string;
           note?: string | null;

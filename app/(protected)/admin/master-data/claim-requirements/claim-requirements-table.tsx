@@ -4,7 +4,6 @@ import { useActionState, useEffect, useState, useTransition } from "react";
 import {
   saveClaimDocumentTypeAction,
   deleteClaimDocumentTypeAction,
-  saveClaimRequirementsAction,
 } from "@/app/actions/master-data";
 import {
   Table,
@@ -25,14 +24,13 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { AlertCircle, AlertTriangle, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import type {
   ClaimActivityCategoryRow,
   ClaimActivityDocumentRow,
   ClaimActivityRow,
   ClaimDocumentTypeRow,
-  ClaimRequirementRow,
   PromotionCategoryRow,
 } from "@/types/database";
 import { ClaimActivitiesSection } from "./claim-activities-section";
@@ -223,7 +221,7 @@ function DeleteDocumentTypeButton({ id, name }: { id: string; name: string }) {
         <p className="text-sm text-slate-400">
           Yakin ingin menghapus{" "}
           <span className="font-medium text-slate-200">{name}</span>? Tidak dapat dihapus jika
-          masih digunakan oleh aktivitas klaim, syarat klaim, atau checklist aktif.
+          masih digunakan oleh aktivitas klaim, syarat klaim lama, checklist, atau klaim yang sudah diajukan.
         </p>
         <DialogFooter className="pt-2">
           <Button variant="outline" onClick={() => setOpen(false)} disabled={isPending}>
@@ -238,125 +236,11 @@ function DeleteDocumentTypeButton({ id, name }: { id: string; name: string }) {
   );
 }
 
-// ─── Category Requirements Dialog ────────────────────────────────────────────
-
-function CategoryRequirementsDialog({
-  category,
-  documentTypes,
-  currentRequirements,
-  trigger,
-}: {
-  category: PromotionCategoryRow;
-  documentTypes: ClaimDocumentTypeRow[];
-  currentRequirements: ClaimRequirementRow[];
-  trigger: React.ReactNode;
-}) {
-  const [open, setOpen] = useState(false);
-  const [isPending, startTransition] = useTransition();
-
-  const initialChecked = new Set(
-    currentRequirements
-      .filter((r) => r.promotion_category_id === category.id)
-      .map((r) => r.document_type_id)
-  );
-  const [checked, setChecked] = useState<Set<string>>(initialChecked);
-
-  function toggleDoc(docTypeId: string) {
-    setChecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(docTypeId)) next.delete(docTypeId);
-      else next.add(docTypeId);
-      return next;
-    });
-  }
-
-  function handleSave() {
-    startTransition(async () => {
-      const result = await saveClaimRequirementsAction(category.id, [...checked]);
-      if (result.error) {
-        toast.error(result.error);
-      } else {
-        toast.success(`Syarat klaim untuk "${category.name}" disimpan`);
-        setOpen(false);
-      }
-    });
-  }
-
-  function handleOpenChange(val: boolean) {
-    if (val) {
-      setChecked(
-        new Set(
-          currentRequirements
-            .filter((r) => r.promotion_category_id === category.id)
-            .map((r) => r.document_type_id)
-        )
-      );
-    }
-    setOpen(val);
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogTrigger asChild>{trigger}</DialogTrigger>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Syarat Klaim — {category.name}</DialogTitle>
-        </DialogHeader>
-
-        <p className="text-sm text-slate-400 -mt-2">
-          Pilih dokumen yang wajib dipenuhi distributor untuk kategori promosi ini.
-        </p>
-
-        <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
-          {documentTypes.length === 0 ? (
-            <p className="text-sm text-slate-500 py-4 text-center">
-              Belum ada tipe dokumen. Tambah dokumen di bagian atas terlebih dahulu.
-            </p>
-          ) : (
-            documentTypes.map((dt) => (
-              <label
-                key={dt.id}
-                className="flex items-center gap-3 rounded-lg border border-white/8 px-4 py-3 cursor-pointer hover:bg-white/4 transition-colors"
-              >
-                <input
-                  type="checkbox"
-                  checked={checked.has(dt.id)}
-                  onChange={() => toggleDoc(dt.id)}
-                  disabled={isPending}
-                  className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-emerald-500"
-                />
-                <span className="text-sm text-slate-200">{dt.name}</span>
-              </label>
-            ))
-          )}
-        </div>
-
-        <DialogFooter className="pt-2">
-          <Button variant="outline" onClick={() => setOpen(false)} disabled={isPending}>
-            Batal
-          </Button>
-          <Button onClick={handleSave} disabled={isPending || documentTypes.length === 0}>
-            {isPending ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Menyimpan...
-              </>
-            ) : (
-              "Simpan"
-            )}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export function ClaimRequirementsTable({
   documentTypes,
   categories,
-  requirements,
   activities,
   activityCategories,
   activityDocuments,
@@ -365,7 +249,6 @@ export function ClaimRequirementsTable({
 }: {
   documentTypes: ClaimDocumentTypeRow[];
   categories: PromotionCategoryRow[];
-  requirements: ClaimRequirementRow[];
   activities: ClaimActivityRow[];
   activityCategories: ClaimActivityCategoryRow[];
   activityDocuments: ClaimActivityDocumentRow[];
@@ -490,75 +373,6 @@ export function ClaimRequirementsTable({
         categories={categories}
         documentTypes={documentTypes}
       />
-
-      {/* ── Sub-bagian 3: Mapping per Kategori Promosi ── */}
-      <div className="space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-100">Mapping per Kategori Promosi</h2>
-          <p className="text-sm text-slate-400 mt-0.5">
-            Tentukan dokumen mana yang wajib dipenuhi untuk setiap kategori promosi. Daftar inilah
-            yang dipakai checklist dan verifikasi klaim saat ini.
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-white/8 bg-white/2 overflow-hidden">
-          <Table>
-            <TableHeader>
-              <TableRow className="border-white/8 hover:bg-transparent">
-                <TableHead>Kategori Promosi</TableHead>
-                <TableHead>Tipe</TableHead>
-                <TableHead>Jumlah Syarat</TableHead>
-                <TableHead className="text-right">Aksi</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {categories.length > 0 ? (
-                categories.map((cat) => {
-                  const count = requirements.filter(
-                    (r) => r.promotion_category_id === cat.id
-                  ).length;
-                  return (
-                    <TableRow key={cat.id}>
-                      <TableCell className="font-medium">{cat.name}</TableCell>
-                      <TableCell>
-                        <code className="rounded bg-white/5 px-2 py-0.5 text-xs text-slate-300">
-                          {cat.type}
-                        </code>
-                      </TableCell>
-                      <TableCell>
-                        {count > 0 ? (
-                          <span className="text-sm text-emerald-400">{count} dokumen</span>
-                        ) : (
-                          <span className="text-sm text-slate-500">Belum dikonfigurasi</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <CategoryRequirementsDialog
-                          category={cat}
-                          documentTypes={documentTypes}
-                          currentRequirements={requirements}
-                          trigger={
-                            <Button variant="outline" size="sm">
-                              <Settings className="h-3 w-3" />
-                              Set Syarat
-                            </Button>
-                          }
-                        />
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              ) : (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-center py-12 text-slate-500">
-                    Belum ada kategori promosi.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
-        </div>
-      </div>
     </div>
   );
 }

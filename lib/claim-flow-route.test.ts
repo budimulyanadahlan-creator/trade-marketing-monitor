@@ -141,6 +141,12 @@ describe("sendToPusatError", () => {
       );
     }
   });
+
+  it("Aktivitas Klaim wajib tetapi kosong → ditolak", () => {
+    expect(sendToPusatError({ ...base, activityMissing: true })).toBe(
+      CLAIM_FLOW_MESSAGES.activityMissing
+    );
+  });
 });
 
 describe("todayInJakarta", () => {
@@ -253,6 +259,14 @@ describe("forwardToFinanceError", () => {
     expect(
       forwardToFinanceError({ ...base, pusatDocument: { required: false, fileCount: 0 } })
     ).toBeNull();
+  });
+
+  it("Aktivitas Klaim wajib tetapi kosong → ditolak, sekalipun oleh admin", () => {
+    for (const actor of [base.actor, { id: "adm", role: "admin" }]) {
+      expect(forwardToFinanceError({ ...base, actor, activityMissing: true })).toBe(
+        CLAIM_FLOW_MESSAGES.activityMissing
+      );
+    }
   });
 });
 
@@ -807,6 +821,10 @@ describe("submitClaimDirectError", () => {
     expect(submitClaimDirectError({ ...ok, invoice: { ...ok.invoice, date: "2026-12-20" } })).toBe(
       m.invoiceDateFuture
     );
+  });
+
+  it("Aktivitas Klaim wajib tetapi kosong → ditolak", () => {
+    expect(submitClaimDirectError({ ...ok, activityMissing: true })).toBe(m.activityMissing);
   });
 });
 

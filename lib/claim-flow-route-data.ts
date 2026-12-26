@@ -8,6 +8,12 @@ import {
   pusatOfficerIds,
   pusatRouteOutcomeRecipientIds,
 } from "@/lib/claim-flow-route";
+import {
+  CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityOptionsByCategory,
+  type ClaimActivityCategoryJoin,
+} from "@/lib/claim-activities";
+import { claimActivityMissing } from "@/lib/claim-document-list";
 import { getDistributorNotificationRecipients } from "@/lib/distributor-notification-recipients";
 
 /**
@@ -59,38 +65,70 @@ export async function fetchPusatOfficerIds(
 }
 
 /**
- * Nama dokumen wajib kategori promosi SKP yang belum punya file sama sekali,
+ * SKP ini wajib beraktivitas klaim tetapi masih kosong, sehingga daftar
+ * dokumennya tidak diketahui dan klaimnya belum bisa dikirim.
+ */
+export async function fetchClaimActivityMissing(
+  admin: Admin,
+  campaign: { promotion_category_id: string | null; claim_activity_id: string | null }
+): Promise<boolean> {
+  if (campaign.claim_activity_id || !campaign.promotion_category_id) return false;
+  const { data, error } = await admin
+    .from("claim_activity_categories")
+    .select(CLAIM_ACTIVITY_OPTIONS_SELECT)
+    .eq("promotion_category_id", campaign.promotion_category_id);
+  if (error) throw new Error(error.message);
+  const options = claimActivityOptionsByCategory(data as unknown as ClaimActivityCategoryJoin[]);
+  return claimActivityMissing(options[campaign.promotion_category_id], null);
+}
+
+/** Dokumen WAJIB sebuah aktivitas klaim, beserta nama dan urutannya. */
+async function fetchRequiredActivityDocuments(
+  admin: Admin,
+  claimActivityId: string
+): Promise<{ documentTypeId: string; name: string; sortOrder: number }[]> {
+  const { data, error } = await admin
+    .from("claim_activity_documents")
+    .select("document_type_id, claim_document_types(name, sort_order)")
+    .eq("claim_activity_id", claimActivityId)
+    .eq("is_required", true);
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((d) => {
+    const dt = d.claim_document_types as unknown as { name: string; sort_order: number } | null;
+    return {
+      documentTypeId: d.document_type_id,
+      name: dt?.name ?? "",
+      sortOrder: dt?.sort_order ?? 999,
+    };
+  });
+}
+
+/**
+ * Nama dokumen wajib Aktivitas Klaim SKP yang belum punya file sama sekali,
  * urut sesuai urutan jenis dokumen. Untuk isi notifikasi — bukan pengaman.
+ * Dipakai saat klaim baru dikirim / diteruskan, jadi daftarnya selalu dari
+ * aktivitas (item verifikasi yang baru dibuat sama isinya).
  */
 export async function fetchMissingClaimDocumentNames(
   admin: Admin,
   campaignId: string,
-  promotionCategoryId: string | null
+  claimActivityId: string | null
 ): Promise<string[]> {
-  if (!promotionCategoryId) return [];
+  if (!claimActivityId) return [];
 
-  const [{ data: requirements, error: reqErr }, { data: files, error: fileErr }] =
-    await Promise.all([
-      admin
-        .from("claim_requirements")
-        .select("document_type_id, claim_document_types(name, sort_order)")
-        .eq("promotion_category_id", promotionCategoryId),
-      admin
-        .from("campaign_files")
-        .select("document_type_id")
-        .eq("campaign_id", campaignId)
-        .not("document_type_id", "is", null),
-    ]);
-  if (reqErr) throw new Error(reqErr.message);
+  const [documents, { data: files, error: fileErr }] = await Promise.all([
+    fetchRequiredActivityDocuments(admin, claimActivityId),
+    admin
+      .from("campaign_files")
+      .select("document_type_id")
+      .eq("campaign_id", campaignId)
+      .not("document_type_id", "is", null),
+  ]);
   if (fileErr) throw new Error(fileErr.message);
 
   const withFile = new Set((files ?? []).map((f) => f.document_type_id));
-  return (requirements ?? [])
-    .filter((r) => !withFile.has(r.document_type_id))
-    .map((r) => {
-      const dt = r.claim_document_types as unknown as { name: string; sort_order: number } | null;
-      return { name: dt?.name ?? "", sortOrder: dt?.sort_order ?? 999 };
-    })
+  return documents
+    .filter((d) => !withFile.has(d.documentTypeId))
     // Surat Pengantar Klaim adalah tugas petugas Pusat sendiri, bukan
     // kekurangan kiriman cabang.
     .filter((d) => d.name && !isPusatDocumentTypeName(d.name))
@@ -99,30 +137,20 @@ export async function fetchMissingClaimDocumentNames(
 }
 
 /**
- * Keadaan Surat Pengantar Klaim pada sebuah SKP: `required` bila kategori
- * promosinya mencantumkan dokumen itu di syarat klaim, `fileCount` = jumlah
+ * Keadaan Surat Pengantar Klaim pada sebuah SKP: `required` bila Aktivitas
+ * Klaimnya mewajibkan dokumen itu, `fileCount` = jumlah
  * file yang sudah diunggah untuk jenis dokumen itu. Bahan forwardToFinanceError.
  */
 export async function fetchPusatDocumentStatus(
   admin: Admin,
   campaignId: string,
-  promotionCategoryId: string | null
+  claimActivityId: string | null
 ): Promise<{ required: boolean; fileCount: number }> {
-  if (!promotionCategoryId) return { required: false, fileCount: 0 };
+  if (!claimActivityId) return { required: false, fileCount: 0 };
 
-  const { data: requirements, error: reqErr } = await admin
-    .from("claim_requirements")
-    .select("document_type_id, claim_document_types(name)")
-    .eq("promotion_category_id", promotionCategoryId);
-  if (reqErr) throw new Error(reqErr.message);
-
-  const docTypeIds = (requirements ?? [])
-    .filter((r) =>
-      isPusatDocumentTypeName(
-        (r.claim_document_types as unknown as { name: string } | null)?.name
-      )
-    )
-    .map((r) => r.document_type_id);
+  const docTypeIds = (await fetchRequiredActivityDocuments(admin, claimActivityId))
+    .filter((d) => isPusatDocumentTypeName(d.name))
+    .map((d) => d.documentTypeId);
   if (docTypeIds.length === 0) return { required: false, fileCount: 0 };
 
   const { count, error: fileErr } = await admin

@@ -1108,7 +1108,7 @@ export async function deleteClaimDocumentTypeAction(id: string): Promise<{ error
   try {
     const { supabase } = await requireAdmin();
 
-    const [{ count: activityCount }, { count: reqCount }, { count: checklistCount }] = await Promise.all([
+    const [{ count: activityCount }, { count: reqCount }, { count: checklistCount }, { count: itemCount }] = await Promise.all([
       supabase
         .from("claim_activity_documents")
         .select("*", { count: "exact", head: true })
@@ -1121,48 +1121,20 @@ export async function deleteClaimDocumentTypeAction(id: string): Promise<{ error
         .from("distributor_claim_checklists")
         .select("*", { count: "exact", head: true })
         .eq("document_type_id", id),
+      // Item verifikasi terhapus ikut jenis dokumennya (FK cascade), padahal
+      // daftar klaim yang sudah di Finance tidak boleh berkurang.
+      supabase
+        .from("claim_item_verifications")
+        .select("*", { count: "exact", head: true })
+        .eq("document_type_id", id),
     ]);
 
-    if ((activityCount ?? 0) > 0 || (reqCount ?? 0) > 0 || (checklistCount ?? 0) > 0) {
-      return { error: "Dokumen ini masih digunakan oleh aktivitas klaim, syarat klaim, atau checklist aktif dan tidak dapat dihapus." };
+    if ([activityCount, reqCount, checklistCount, itemCount].some((n) => (n ?? 0) > 0)) {
+      return { error: "Dokumen ini masih digunakan oleh aktivitas klaim, syarat klaim lama, checklist, atau klaim yang sudah diajukan dan tidak dapat dihapus." };
     }
 
     const { error } = await supabase.from("claim_document_types").delete().eq("id", id);
     if (error) return { error: error.message };
-
-    revalidatePath("/admin/master-data/claim-requirements");
-    return {};
-  } catch {
-    return { error: "Anda tidak memiliki akses." };
-  }
-}
-
-// ============================================================
-// CLAIM REQUIREMENTS (mapping per category)
-// ============================================================
-
-export async function saveClaimRequirementsAction(
-  categoryId: string,
-  documentTypeIds: string[]
-): Promise<{ error?: string }> {
-  try {
-    const { supabase } = await requireAdmin();
-
-    const { error: deleteError } = await supabase
-      .from("claim_requirements")
-      .delete()
-      .eq("promotion_category_id", categoryId);
-    if (deleteError) return { error: deleteError.message };
-
-    if (documentTypeIds.length > 0) {
-      const { error: insertError } = await supabase.from("claim_requirements").insert(
-        documentTypeIds.map((docTypeId) => ({
-          promotion_category_id: categoryId,
-          document_type_id: docTypeId,
-        }))
-      );
-      if (insertError) return { error: insertError.message };
-    }
 
     revalidatePath("/admin/master-data/claim-requirements");
     return {};

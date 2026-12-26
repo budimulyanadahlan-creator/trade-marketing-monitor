@@ -3,9 +3,10 @@
  * plans/prd-pengunggah-khusus-dokumen-klaim.md).
  *
  * Sebuah SKP masuk daftar kerja sebuah akun bila akun itu pengunggah khusus
- * efektif untuk jenis dokumen yang WAJIB bagi kategori promosi SKP itu, status
- * SKP Disetujui / Berjalan / Klaim Diajukan, dan belum ada file jenis itu ATAU
- * itemnya sedang diminta revisi.
+ * efektif untuk jenis dokumen yang ada di daftar dokumen SKP itu
+ * (lib/claim-document-list.ts), status SKP Disetujui / Berjalan / Klaim
+ * Diajukan, dan belum ada file jenis itu ATAU itemnya sedang diminta revisi.
+ * Dokumen opsional hanya masuk saat diminta revisi.
  *
  * Urutan: diminta revisi (1) → Klaim Diajukan tanpa file (2) → Disetujui /
  * Berjalan tanpa file (3). SKP induk nasional dan klaim turunan yang
@@ -20,6 +21,7 @@ import {
   effectiveSpecialUploaderIds,
   type AppointedUploader,
 } from "@/lib/claim-document-uploaders";
+import type { ClaimDocumentRequirement } from "@/lib/claim-document-list";
 
 /** 1 = paling mendesak. */
 export type SpecialUploaderWorklistPriority = 1 | 2 | 3;
@@ -32,7 +34,6 @@ export type WorklistCampaign = {
   distributor_id: string | null;
   /** Induk perusahaan SKP (`distributors.parent_distributor_id`). */
   distributor_parent_id?: string | null;
-  promotion_category_id: string | null;
 };
 
 /**
@@ -65,18 +66,11 @@ export function computeSpecialUploaderWorklist(input: {
   actorId: string;
   campaigns: WorklistCampaign[];
   appointedByDocType: Map<string, AppointedUploader[]>;
-  requirements: { promotion_category_id: string; document_type_id: string }[];
+  /** Daftar dokumen per ID SKP (claimDocumentLists). */
+  documentLists: Map<string, ClaimDocumentRequirement[]>;
   files: { campaign_id: string; document_type_id: string | null }[];
   itemVerifications: { campaign_id: string; document_type_id: string | null; status: string }[];
 }): Record<string, SpecialUploaderWorklistPriority> {
-  const requiredByCategory = new Map<string, string[]>();
-  for (const r of input.requirements) {
-    if (!input.appointedByDocType.has(r.document_type_id)) continue;
-    const list = requiredByCategory.get(r.promotion_category_id) ?? [];
-    list.push(r.document_type_id);
-    requiredByCategory.set(r.promotion_category_id, list);
-  }
-
   const key = (campaignId: string, docTypeId: string) => `${campaignId}|${docTypeId}`;
   const withFile = new Set<string>();
   for (const f of input.files) {
@@ -89,8 +83,7 @@ export function computeSpecialUploaderWorklist(input: {
 
   const result: Record<string, SpecialUploaderWorklistPriority> = {};
   for (const c of input.campaigns) {
-    if (!c.promotion_category_id) continue;
-    for (const docTypeId of requiredByCategory.get(c.promotion_category_id) ?? []) {
+    for (const { documentTypeId: docTypeId, isRequired } of input.documentLists.get(c.id) ?? []) {
       const effective = effectiveSpecialUploaderIds(
         c,
         input.appointedByDocType.get(docTypeId) ?? []
@@ -98,6 +91,7 @@ export function computeSpecialUploaderWorklist(input: {
       if (!effective.includes(input.actorId)) continue;
       const k = key(c.id, docTypeId);
       const priority = specialUploaderWorklistPriority(c, withFile.has(k), itemStatus.get(k));
+      if (!isRequired && priority !== 1) continue;
       if (priority !== null && (result[c.id] === undefined || priority < result[c.id])) {
         result[c.id] = priority;
       }

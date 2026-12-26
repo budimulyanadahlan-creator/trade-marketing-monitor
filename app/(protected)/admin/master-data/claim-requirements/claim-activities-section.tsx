@@ -180,15 +180,16 @@ export function ClaimActivitiesSection({
       <div>
         <h2 className="text-lg font-semibold text-slate-100">Dokumen per Aktivitas Klaim</h2>
         <p className="text-sm text-slate-400 mt-0.5">
-          Daftar dokumen untuk setiap aktivitas klaim dan kategori promosi yang memakainya.
+          Daftar dokumen untuk setiap aktivitas klaim dan kategori promosi yang memakainya. Dipakai
+          checklist dan verifikasi klaim.
         </p>
       </div>
 
-      <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-300">
+      <div className="flex items-start gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-sm text-sky-300">
         <Info className="mt-0.5 h-4 w-4 flex-shrink-0" />
         <span>
-          Daftar ini belum dipakai. Checklist dan verifikasi klaim masih mengikuti pengaturan per
-          kategori promosi di bawah sampai semua SKP lama ditandai aktivitasnya.
+          Perubahan langsung berlaku untuk SKP yang klaimnya belum sampai Finance. Klaim yang sudah
+          di Finance tetap memakai daftar saat klaimnya diteruskan.
         </span>
       </div>
 

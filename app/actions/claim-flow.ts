@@ -22,6 +22,7 @@ import {
 } from "@/lib/claim-flow-route";
 import {
   fetchActiveFinanceIds,
+  fetchClaimActivityMissing,
   fetchMissingClaimDocumentNames,
   fetchPusatDocumentStatus,
   fetchPusatOfficerIds,
@@ -55,6 +56,7 @@ type CampaignForSend = {
   name: string;
   skp_number: string | null;
   promotion_category_id: string | null;
+  claim_activity_id: string | null;
   distributor_id: string | null;
   region_id: string | null;
   is_national: boolean | null;
@@ -92,7 +94,7 @@ export async function sendToPusatAction(campaignId: string): Promise<ActionResul
     const { data: campaignRaw } = await supabase
       .from("campaigns")
       .select(
-        "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+        "id, status, name, skp_number, promotion_category_id, claim_activity_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
       )
       .eq("id", campaignId)
       .single();
@@ -120,16 +122,20 @@ export async function sendToPusatAction(campaignId: string): Promise<ActionResul
     );
 
     const admin = createAdminClient();
-    const officerIds = await fetchPusatOfficerIds(admin, {
-      distributor_id: campaign.distributor_id ?? null,
-      distributor_parent_id: distributorParentId,
-    });
+    const [officerIds, activityMissing] = await Promise.all([
+      fetchPusatOfficerIds(admin, {
+        distributor_id: campaign.distributor_id ?? null,
+        distributor_parent_id: distributorParentId,
+      }),
+      fetchClaimActivityMissing(admin, campaign),
+    ]);
 
     const error = sendToPusatError({
       actor: { id: user.id, role: profile.role },
       campaign: { status: campaign.status, is_national: campaign.is_national },
       officerIds,
       accessError,
+      activityMissing,
     });
     if (error) return { error };
 
@@ -181,7 +187,7 @@ async function notifySentToPusat(
   const missingDocumentNames = await fetchMissingClaimDocumentNames(
     admin,
     campaign.id,
-    campaign.promotion_category_id
+    campaign.claim_activity_id
   ).catch(() => [] as string[]);
 
   try {
@@ -254,7 +260,7 @@ export async function forwardToFinanceAction(
     const { data: campaignRaw } = await supabase
       .from("campaigns")
       .select(
-        "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+        "id, status, name, skp_number, promotion_category_id, claim_activity_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
       )
       .eq("id", campaignId)
       .single();
@@ -268,12 +274,13 @@ export async function forwardToFinanceAction(
     };
 
     const admin = createAdminClient();
-    const [officerIds, pusatDocument] = await Promise.all([
+    const [officerIds, pusatDocument, activityMissing] = await Promise.all([
       fetchPusatOfficerIds(admin, {
         distributor_id: campaign.distributor_id ?? null,
         distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
       }),
-      fetchPusatDocumentStatus(admin, campaignId, campaign.promotion_category_id),
+      fetchPusatDocumentStatus(admin, campaignId, campaign.claim_activity_id),
+      fetchClaimActivityMissing(admin, campaign),
     ]);
 
     const error = forwardToFinanceError({
@@ -283,6 +290,7 @@ export async function forwardToFinanceAction(
       invoice,
       today: todayInJakarta(),
       pusatDocument,
+      activityMissing,
     });
     if (error) return { error };
 
@@ -363,7 +371,7 @@ async function notifyForwardedToFinance(
   const missingDocumentNames = await fetchMissingClaimDocumentNames(
     admin,
     campaign.id,
-    campaign.promotion_category_id
+    campaign.claim_activity_id
   ).catch(() => [] as string[]);
 
   await sendClaimForwardedToFinanceEmail({
@@ -417,7 +425,7 @@ export async function submitClaimDirectAction(
     const { data: campaignRaw } = await supabase
       .from("campaigns")
       .select(
-        "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
+        "id, status, name, skp_number, promotion_category_id, claim_activity_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, distributor:distributors(name, parent_distributor_id), region:regions(name)"
       )
       .eq("id", campaignId)
       .single();
@@ -451,16 +459,20 @@ export async function submitClaimDirectAction(
     };
 
     const admin = createAdminClient();
-    const officerIds = await fetchPusatOfficerIds(admin, {
-      distributor_id: campaign.distributor_id ?? null,
-      distributor_parent_id: distributorParentId,
-    });
+    const [officerIds, activityMissing] = await Promise.all([
+      fetchPusatOfficerIds(admin, {
+        distributor_id: campaign.distributor_id ?? null,
+        distributor_parent_id: distributorParentId,
+      }),
+      fetchClaimActivityMissing(admin, campaign),
+    ]);
 
     const error = submitClaimDirectError({
       actor: { id: user.id, role: profile.role },
       campaign: { status: campaign.status, is_national: campaign.is_national },
       officerIds,
       accessError,
+      activityMissing,
       invoice,
       today: todayInJakarta(),
     });
@@ -502,7 +514,7 @@ export async function submitClaimDirectAction(
 // ============================================================
 
 const CAMPAIGN_SELECT_WITH_SENDER =
-  "id, status, name, skp_number, promotion_category_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, claim_submitted_by, distributor:distributors(name, parent_distributor_id), region:regions(name)";
+  "id, status, name, skp_number, promotion_category_id, claim_activity_id, distributor_id, region_id, is_national, parent_campaign_id, claim_owner_id, claim_submitted_by, distributor:distributors(name, parent_distributor_id), region:regions(name)";
 
 /**
  * Petugas Pusat efektif (atau admin) mengembalikan klaim ke cabang dengan

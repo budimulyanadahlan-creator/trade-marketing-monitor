@@ -13,7 +13,6 @@ const MMS = "mms"; // anak perusahaan EDM
 const OTHER = "other";
 const SURAT = "dt-surat";
 const FAKTUR = "dt-faktur";
-const CAT = "cat-1";
 
 function uploader(overrides: Partial<AppointedUploader> = {}): AppointedUploader {
   return { id: "meriana", role: "distributor", is_active: true, distributor_id: EDM, ...overrides };
@@ -27,20 +26,21 @@ function campaign(overrides: Partial<WorklistCampaign> = {}): WorklistCampaign {
     parent_campaign_id: null,
     distributor_id: EDM,
     distributor_parent_id: null,
-    promotion_category_id: CAT,
     ...overrides,
   };
 }
 
 const appointed = new Map([[SURAT, [uploader()]]]);
-const requirements = [{ promotion_category_id: CAT, document_type_id: SURAT }];
+const listed = (...documentTypeIds: string[]) =>
+  documentTypeIds.map((documentTypeId) => ({ documentTypeId, isRequired: true }));
 
 function worklist(overrides: Partial<Parameters<typeof computeSpecialUploaderWorklist>[0]> = {}) {
+  const campaigns = overrides.campaigns ?? [campaign()];
   return computeSpecialUploaderWorklist({
     actorId: "meriana",
-    campaigns: [campaign()],
+    campaigns,
     appointedByDocType: appointed,
-    requirements,
+    documentLists: new Map(campaigns.map((c) => [c.id, listed(SURAT)])),
     files: [],
     itemVerifications: [],
     ...overrides,
@@ -143,9 +143,25 @@ describe("computeSpecialUploaderWorklist", () => {
     });
   });
 
-  it("jenis dokumen yang tidak wajib untuk kategori SKP tidak masuk", () => {
-    expect(worklist({ requirements: [] })).toEqual({});
-    expect(worklist({ campaigns: [campaign({ promotion_category_id: null })] })).toEqual({});
+  it("jenis dokumen di luar daftar dokumen SKP tidak masuk", () => {
+    expect(worklist({ documentLists: new Map() })).toEqual({});
+    expect(worklist({ documentLists: new Map([["c-1", listed(FAKTUR)]]) })).toEqual({});
+  });
+
+  it("dokumen opsional hanya masuk saat diminta revisi", () => {
+    const documentLists = new Map([["c-1", [{ documentTypeId: SURAT, isRequired: false }]]]);
+    const submitted = [campaign({ status: "claim_submitted" })];
+    expect(worklist({ documentLists })).toEqual({});
+    expect(worklist({ documentLists, campaigns: submitted })).toEqual({});
+    expect(
+      worklist({
+        documentLists,
+        campaigns: submitted,
+        itemVerifications: [
+          { campaign_id: "c-1", document_type_id: SURAT, status: "revision_requested" },
+        ],
+      })
+    ).toEqual({ "c-1": 1 });
   });
 
   it("akun yang bukan pengunggah khusus efektif tidak punya daftar", () => {
@@ -163,10 +179,7 @@ describe("computeSpecialUploaderWorklist", () => {
           [SURAT, [uploader()]],
           [FAKTUR, [uploader()]],
         ]),
-        requirements: [
-          { promotion_category_id: CAT, document_type_id: SURAT },
-          { promotion_category_id: CAT, document_type_id: FAKTUR },
-        ],
+        documentLists: new Map([["c-1", listed(SURAT, FAKTUR)]]),
         files: [{ campaign_id: "c-1", document_type_id: FAKTUR }],
         itemVerifications: [
           { campaign_id: "c-1", document_type_id: FAKTUR, status: "revision_requested" },

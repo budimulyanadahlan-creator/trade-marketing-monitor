@@ -136,6 +136,7 @@ import type {
 import type {
   AABudgetInfo,
   ClaimDocument,
+  OtherClaimDocument,
   ClaimInvoiceDraftInfo,
   ClaimInvoiceInfo,
   ClaimItemVerificationInfo,
@@ -222,6 +223,12 @@ interface Props {
   realizations: RealizationWithCreator[];
   distributorReceipts: DistributorReceiptWithReceiver[];
   claimDocuments: ClaimDocument[];
+  /** File klaim di luar daftar dokumen SKP ini. */
+  otherClaimDocuments?: OtherClaimDocument[];
+  /** SKP wajib beraktivitas klaim tetapi masih kosong: klaim belum bisa dikirim. */
+  claimActivityMissing?: boolean;
+  /** SKP Dibayar: dokumen wajib siklus klaim berikutnya yang belum ada filenya. */
+  nextCycleMissingDocs?: string[] | null;
   claimAmountVerification: ClaimItemVerificationInfo | null;
   claimEvents: ClaimEventWithActor[];
   /**
@@ -1172,6 +1179,36 @@ function ClaimInvoiceEditor({
   );
 }
 
+/**
+ * File klaim yang jenis dokumennya tidak diminta Aktivitas Klaim SKP ini.
+ * Hanya untuk dibuka: tidak diverifikasi dan tidak menahan klaim.
+ */
+export function OtherClaimDocumentsSection({ documents }: { documents: OtherClaimDocument[] }) {
+  if (documents.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-white/8 bg-white/2 p-6">
+      <h2 className="text-sm font-semibold text-slate-300 uppercase tracking-wider">
+        Dokumen lain
+      </h2>
+      <p className="text-xs text-slate-500 mt-1 mb-3">
+        File klaim yang tidak diminta untuk klaim ini. Tetap tersimpan dan tidak perlu diperiksa.
+      </p>
+      <div className="space-y-2">
+        {documents.map((doc) => (
+          <div key={doc.documentTypeId} className="rounded-lg border border-white/8 px-4 py-3">
+            <span className="text-sm text-slate-400">{doc.name}</span>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5">
+              {doc.files.map((f) => (
+                <ClaimFileRow key={f.id} file={f} canDelete={false} onDeleted={() => {}} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function ClaimChecklistSection({
   campaignId,
   campaignStatus,
@@ -1272,8 +1309,10 @@ export function ClaimChecklistSection({
     }
   }
 
-  const fulfilledCount = documents.filter(isFulfilled).length;
-  const totalCount = documents.length;
+  // Dokumen opsional tidak dihitung dalam kesiapan.
+  const requiredDocuments = documents.filter((d) => d.isRequired);
+  const fulfilledCount = requiredDocuments.filter(isFulfilled).length;
+  const totalCount = requiredDocuments.length;
 
   const verifiableItems = [
     ...documents.map((d) => d.verification).filter((v): v is ClaimItemVerificationInfo => v !== null),
@@ -1410,6 +1449,11 @@ export function ClaimChecklistSection({
                   }`}
                 >
                   {doc.name}
+                  {!doc.isRequired && (
+                    <span className="ml-2 text-[10px] rounded-full px-1.5 py-0.5 border whitespace-nowrap text-slate-400 border-slate-600/40 bg-slate-500/10">
+                      Opsional
+                    </span>
+                  )}
                 </span>
                 {locked && !mayUploadLocked && (
                   <span className="text-[11px] text-sky-400 whitespace-nowrap">
@@ -3691,6 +3735,9 @@ export function CampaignDetailClient({
   realizations,
   distributorReceipts,
   claimDocuments,
+  otherClaimDocuments = [],
+  claimActivityMissing = false,
+  nextCycleMissingDocs = null,
   claimAmountVerification,
   claimEvents,
   claimHolderCandidates,
@@ -3823,7 +3870,7 @@ export function CampaignDetailClient({
   const unfulfilledClaimDocs =
     hasDistributor && claimDocuments.length > 0
       ? claimDocuments
-          .filter((d) => !d.isFulfilled)
+          .filter((d) => d.isRequired && !d.isFulfilled)
           // Item terkunci (pengunggah khusus) bukan tugas cabang.
           .map((d) => (d.specialUpload?.locked ? `${d.name} — menunggu Pusat` : d.name))
       : [];
@@ -3878,32 +3925,36 @@ export function CampaignDetailClient({
   const onPusatRoute = pusatStage.applies && !isNational;
   const canSendToPusat =
     onPusatRoute &&
+    !claimActivityMissing &&
     ["distributor", "admin", "superadmin"].includes(userRole) &&
     distributorCanAct &&
     SEND_TO_PUSAT_STATUSES.includes(campaign.status);
   // Dokumen wajib yang belum ada filenya — peringatan di dialog, bukan
   // pemblokir. Dokumen terkunci (Surat Pengantar) adalah tugas Pusat.
-  const sendToPusatMissingDocs = claimDocuments
-    .filter((d) => d.files.length === 0 && !d.specialUpload?.locked)
-    .map((d) => d.name);
+  // SKP Dibayar memulai siklus baru, jadi memakai daftar siklus berikutnya.
+  const sendToPusatMissingDocs =
+    nextCycleMissingDocs ??
+    claimDocuments
+      .filter((d) => d.isRequired && d.files.length === 0 && !d.specialUpload?.locked)
+      .map((d) => d.name);
   const isAtPusat = campaign.status === "pusat_review";
   // Fase 3: petugas Pusat efektif (atau admin) mengisi invoice dan meneruskan
   // klaim ke Finance. Akun Pusat lain tidak melihat tombolnya. Server
   // memeriksa ulang (forwardToFinanceError + fungsi forward_claim_to_finance).
-  const canForwardToFinance = isAtPusat && (pusatStage.isOfficer || isAdminOrSuperadmin);
-  // Surat Pengantar Klaim ada di daftar dokumen = kategori mewajibkannya.
+  const canActAtPusat = isAtPusat && (pusatStage.isOfficer || isAdminOrSuperadmin);
+  const canForwardToFinance = canActAtPusat && !claimActivityMissing;
   const pusatDocumentMissing = claimDocuments.some(
-    (d) => isPusatDocumentTypeName(d.name) && d.files.length === 0
+    (d) => d.isRequired && isPusatDocumentTypeName(d.name) && d.files.length === 0
   );
   const forwardMissingBranchDocs = claimDocuments
-    .filter((d) => d.files.length === 0 && !isPusatDocumentTypeName(d.name))
+    .filter((d) => d.isRequired && d.files.length === 0 && !isPusatDocumentTypeName(d.name))
     .map((d) => d.name);
   const [forwardOpen, setForwardOpen] = useState(false);
   // Fase 4: petugas Pusat (atau admin) mengembalikan klaim dengan catatan;
   // akun yang mengirim klaim (atau admin) menariknya kembali. Keduanya hanya
   // selama Menunggu Pusat dan memulihkan status semula. Server memeriksa ulang
   // (returnToCabangError / withdrawFromPusatError + fungsi database 091).
-  const canReturnToCabang = canForwardToFinance;
+  const canReturnToCabang = canActAtPusat;
   const isClaimSender = !!campaign.claim_submitted_by && campaign.claim_submitted_by === userId;
   const canWithdrawFromPusat =
     isAtPusat &&
@@ -3944,6 +3995,7 @@ export function CampaignDetailClient({
     distributorCanAct &&
     !isNational &&
     !pusatStage.applies &&
+    !claimActivityMissing &&
     SUBMIT_DIRECT_STATUSES.includes(campaign.status);
 
   // Fase 7: invoice klaim yang sedang di Finance diperbaiki pemiliknya — petugas
@@ -4399,6 +4451,22 @@ export function CampaignDetailClient({
               Hanya pemegang klaim yang dapat membatalkan, mengubah nominal, atau mengupload
               dokumen revisi. Anda tetap dapat melihat status, dokumen, dan catatan revisi Finance.
               Hubungi admin Marmot jika pemegang klaim perlu dialihkan.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Aktivitas Klaim Fase 6: daftar dokumennya belum diketahui */}
+      {claimActivityMissing && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-5 py-3 flex items-start gap-3">
+          <TriangleAlert className="h-4 w-4 text-rose-400 mt-0.5 flex-shrink-0" />
+          <div>
+            <p className="text-sm font-semibold text-rose-300">
+              {CLAIM_FLOW_MESSAGES.activityMissing}
+            </p>
+            <p className="text-xs text-rose-200/80 mt-0.5">
+              Daftar dokumen klaim mengikuti Aktivitas Klaim. Klaim belum bisa dikirim sampai
+              admin mengisinya.
             </p>
           </div>
         </div>
@@ -4892,6 +4960,8 @@ export function CampaignDetailClient({
           canAct={distributorCanAct && !holderLocked}
         />
       )}
+
+      <OtherClaimDocumentsSection documents={otherClaimDocuments} />
 
       {/* Claim history */}
       {claimEvents.length > 0 && <ClaimHistorySection events={claimEvents} />}

@@ -59,6 +59,7 @@ export const CLAIM_FLOW_MESSAGES = {
   nationalParent: "SKP Nasional tidak dikirim ke Pusat — klaim dikirim dari klaim turunannya",
   noPusatStage:
     "Perusahaan distributor SKP ini tidak punya petugas Pusat — klaim diajukan langsung ke Finance",
+  activityMissing: "Aktivitas Klaim belum ditentukan, hubungi admin",
   alreadyAtPusat: "Klaim ini sudah dikirim dan sedang menunggu Pusat",
   sendStatusClosed:
     "Klaim hanya dapat dikirim ke Pusat saat SKP berstatus Disetujui, Berjalan, atau Dibayar",
@@ -135,6 +136,8 @@ export function sendToPusatError(input: {
   campaign: { status: string; is_national?: boolean | null };
   officerIds: string[];
   accessError: string | null;
+  /** SKP wajib beraktivitas klaim tetapi masih kosong (claimActivityMissing). */
+  activityMissing?: boolean;
 }): string | null {
   const m = CLAIM_FLOW_MESSAGES;
   const { actor, campaign } = input;
@@ -144,6 +147,7 @@ export function sendToPusatError(input: {
   if (claimFlowRoute(input.officerIds) !== "pusat") return m.noPusatStage;
   if (campaign.status === "pusat_review") return m.alreadyAtPusat;
   if (!SEND_TO_PUSAT_STATUSES.includes(campaign.status)) return m.sendStatusClosed;
+  if (input.activityMissing) return m.activityMissing;
   return null;
 }
 
@@ -191,7 +195,7 @@ export function claimInvoiceError(invoice: ClaimInvoiceInput, today: string): st
  * Pesan penolakan Teruskan ke Finance, atau null jika boleh.
  *
  * `pusatDocument` = keadaan Surat Pengantar Klaim pada SKP ini: `required`
- * bila kategori promosinya mencantumkan dokumen itu di syarat klaim. File
+ * bila Aktivitas Klaim SKP mewajibkan dokumen itu. File
  * hanya wajib bila `required`. Dokumen cabang yang kurang tidak diperiksa di
  * sini — itu hanya peringatan.
  */
@@ -202,11 +206,14 @@ export function forwardToFinanceError(input: {
   invoice: ClaimInvoiceInput;
   today: string;
   pusatDocument: { required: boolean; fileCount: number };
+  /** SKP wajib beraktivitas klaim tetapi masih kosong (claimActivityMissing). */
+  activityMissing?: boolean;
 }): string | null {
   const m = CLAIM_FLOW_MESSAGES;
   const { actor } = input;
   if (!isAdminRole(actor.role) && !input.officerIds.includes(actor.id)) return m.forwardNotOfficer;
   if (input.campaign.status !== "pusat_review") return m.forwardStatusClosed;
+  if (input.activityMissing) return m.activityMissing;
   const invoiceError = claimInvoiceError(input.invoice, input.today);
   if (invoiceError) return invoiceError;
   if (input.pusatDocument.required && input.pusatDocument.fileCount === 0) {
@@ -237,6 +244,8 @@ export function submitClaimDirectError(input: {
   accessError: string | null;
   invoice: ClaimInvoiceInput;
   today: string;
+  /** SKP wajib beraktivitas klaim tetapi masih kosong (claimActivityMissing). */
+  activityMissing?: boolean;
 }): string | null {
   const m = CLAIM_FLOW_MESSAGES;
   const { actor, campaign } = input;
@@ -245,6 +254,7 @@ export function submitClaimDirectError(input: {
   if (!isAdminRole(actor.role) && input.accessError) return input.accessError;
   if (claimFlowRoute(input.officerIds) === "pusat") return m.submitHasPusatStage;
   if (!SUBMIT_DIRECT_STATUSES.includes(campaign.status)) return m.submitStatusClosed;
+  if (input.activityMissing) return m.activityMissing;
   return claimInvoiceError(input.invoice, input.today);
 }
 

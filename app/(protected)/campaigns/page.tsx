@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { activeChildClaimCountByParentId } from "@/lib/national-skp";
 import { DISTRIBUTOR_VISIBLE_CAMPAIGN_STATUSES } from "@/lib/campaign-status";
 import { computeChecklistReadinessByCampaignId } from "@/lib/claim-checklist-status";
+import { claimDocumentLists, type StoredDocumentItem } from "@/lib/claim-document-list";
 import { computeClaimVerificationProgressByCampaignId } from "@/lib/claim-verification-progress";
 import { distributorCampaignAccess } from "@/lib/distributor-campaign-guard";
 import { CAMPAIGN_LIST_DEPOTS_SELECT, depotsByCampaign } from "@/lib/distributor-depots";
@@ -285,34 +286,35 @@ export default async function CampaignsPage({
     const approvedCampaigns = (campaigns ?? []).filter(
       (c) => c.status === "approved" && !c.is_national
     );
-    const categoryIds = [
-      ...new Set(
-        approvedCampaigns
-          .map((c) => c.promotion_category_id)
-          .filter((id): id is string => !!id)
-      ),
-    ];
-    const campaignIds = approvedCampaigns.map((c) => c.id);
     const claimSubmittedCampaignIds = (campaigns ?? [])
       .filter((c) => c.status === "claim_submitted")
       .map((c) => c.id);
 
-    const wantsChecklist = categoryIds.length > 0 && campaignIds.length > 0;
+    const wantsChecklist = approvedCampaigns.length > 0;
     const wantsClaimProgress = claimSubmittedCampaignIds.length > 0;
 
-    const [{ data: requirementsRaw }, { data: checklistsRaw }, { data: claimItemsRaw }] =
+    const [{ data: activityDocumentsRaw }, { data: checklistsRaw }, { data: claimItemsRaw }] =
       await Promise.all([
         wantsChecklist
           ? supabase
-              .from("claim_requirements")
-              .select("promotion_category_id, document_type_id")
-              .in("promotion_category_id", categoryIds)
-          : Promise.resolve({ data: [] as { promotion_category_id: string; document_type_id: string }[] }),
+              .from("claim_activity_documents")
+              .select("claim_activity_id, document_type_id, is_required")
+          : Promise.resolve({
+              data: [] as {
+                claim_activity_id: string;
+                document_type_id: string;
+                is_required: boolean;
+              }[],
+            }),
+        // Tidak disaring per ID SKP: ribuan SKP Disetujui melewati batas
+        // panjang URL. Baris SKP lain tidak ikut terhitung.
         wantsChecklist
-          ? supabase
-              .from("distributor_claim_checklists")
-              .select("campaign_id, document_type_id, is_fulfilled")
-              .in("campaign_id", campaignIds)
+          ? fetchAllRows(
+              supabase
+                .from("distributor_claim_checklists")
+                .select("campaign_id, document_type_id, is_fulfilled")
+                .eq("is_fulfilled", true)
+            )
           : Promise.resolve({
               data: [] as { campaign_id: string; document_type_id: string; is_fulfilled: boolean }[],
             }),
@@ -326,11 +328,11 @@ export default async function CampaignsPage({
 
     if (wantsChecklist) {
       checklistStatusByCampaignId = computeChecklistReadinessByCampaignId({
-        campaigns: approvedCampaigns.map((c) => ({
-          id: c.id,
-          promotion_category_id: c.promotion_category_id,
-        })),
-        requirements: requirementsRaw ?? [],
+        documentLists: claimDocumentLists({
+          campaigns: approvedCampaigns,
+          activityDocuments: activityDocumentsRaw ?? [],
+          items: [],
+        }),
         checklists: checklistsRaw ?? [],
       });
     }
@@ -371,10 +373,12 @@ export default async function CampaignsPage({
         (c) =>
           ["approved", "ongoing", "claim_submitted"].includes(c.status) &&
           !c.is_national &&
-          !!c.promotion_category_id
+          // Tanpa aktivitas = tanpa daftar dokumen, kecuali yang sudah di
+          // Finance (daftarnya = item verifikasi).
+          (!!c.claim_activity_id || c.status === "claim_submitted")
       );
-      // Tidak bergantung kategori promosi: klaim Menunggu Pusat menunggu
-      // petugasnya walaupun kategorinya tidak mewajibkan Surat Pengantar.
+      // Tidak bergantung daftar dokumen: klaim Menunggu Pusat menunggu
+      // petugasnya walaupun aktivitasnya tidak mewajibkan Surat Pengantar.
       const atPusat = (campaigns ?? []).filter(
         (c) => c.status === "pusat_review" && !c.is_national
       );
@@ -382,20 +386,14 @@ export default async function CampaignsPage({
       const submittedIds = candidates
         .filter((c) => c.status === "claim_submitted")
         .map((c) => c.id);
-      const categoryIds = [...new Set(candidates.map((c) => c.promotion_category_id as string))];
 
-      const [{ data: docTypes }, { data: requirements }, fileChunks, itemChunks] =
+      const [{ data: docTypes }, { data: activityDocuments }, fileChunks, itemChunks] =
         await Promise.all([
           supabase.from("claim_document_types").select("id, name").in("id", myDocTypeIds),
-          categoryIds.length > 0
-            ? supabase
-                .from("claim_requirements")
-                .select("promotion_category_id, document_type_id")
-                .in("promotion_category_id", categoryIds)
-                .in("document_type_id", myDocTypeIds)
-            : Promise.resolve({
-                data: [] as { promotion_category_id: string; document_type_id: string }[],
-              }),
+          supabase
+            .from("claim_activity_documents")
+            .select("claim_activity_id, document_type_id, is_required")
+            .in("document_type_id", myDocTypeIds),
           Promise.all(
             chunk(candidateIds, WORKLIST_ID_CHUNK).map((ids) =>
               supabase
@@ -409,7 +407,7 @@ export default async function CampaignsPage({
             chunk(submittedIds, WORKLIST_ID_CHUNK).map((ids) =>
               supabase
                 .from("claim_item_verifications")
-                .select("campaign_id, document_type_id, status")
+                .select("campaign_id, document_type_id, status, is_required")
                 .in("campaign_id", ids)
                 .in("document_type_id", myDocTypeIds)
             )
@@ -420,6 +418,9 @@ export default async function CampaignsPage({
       // tampak menunggu — lebih baik filter tidak tampil daripada menyesatkan.
       const readFailed = fileChunks.some((r) => r.error) || itemChunks.some((r) => r.error);
       if (!readFailed) {
+        const myItems: (StoredDocumentItem & { status: ClaimItemStatus })[] = itemChunks.flatMap(
+          (r) => r.data ?? []
+        );
         worklistLabel = specialUploaderWorklistLabel(
           (docTypes ?? []).map((d) => d.name).filter(Boolean)
         );
@@ -434,12 +435,15 @@ export default async function CampaignsPage({
             distributor_parent_id:
               (c.distributor as { parent_distributor_id?: string | null } | null)
                 ?.parent_distributor_id ?? null,
-            promotion_category_id: c.promotion_category_id ?? null,
           })),
           appointedByDocType: myAppointedByDocType,
-          requirements: requirements ?? [],
+          documentLists: claimDocumentLists({
+            campaigns: candidates,
+            activityDocuments: activityDocuments ?? [],
+            items: myItems,
+          }),
           files: fileChunks.flatMap((r) => r.data ?? []),
-          itemVerifications: itemChunks.flatMap((r) => r.data ?? []),
+          itemVerifications: myItems,
         });
 
         const pusatAppointed = (docTypes ?? [])

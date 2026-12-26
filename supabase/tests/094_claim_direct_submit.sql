@@ -38,7 +38,7 @@ declare
   v_pusat    uuid;
   v_rekan    uuid;
   v_skp      uuid;
-  v_cat      uuid;
+  v_act      uuid;
   v_spent0   numeric;
   v_row      public.campaigns;
   v_real     public.realizations;
@@ -54,8 +54,8 @@ begin
     return;
   end if;
 
-  select c.id, c.promotion_category_id, c.actual_spent, h.id, p.id
-    into v_skp, v_cat, v_spent0, v_cabang, v_pusat
+  select c.id, c.claim_activity_id, c.actual_spent, h.id, p.id
+    into v_skp, v_act, v_spent0, v_cabang, v_pusat
     from public.campaigns c
     join public.departments dep on dep.id = c.department_id
     join public.distributors d on d.id = c.distributor_id
@@ -71,14 +71,14 @@ begin
    where c.status = 'approved'
      and c.is_national is not true
      and c.parent_campaign_id is null
-     and c.promotion_category_id is not null
+     and c.claim_activity_id is not null
      and not exists (select 1 from public.realizations z where z.campaign_id = c.id)
      and lower(trim(dep.name)) in ('sales', 'trade marketing')
    order by c.created_at desc
    limit 1;
 
   if v_skp is null then
-    raise notice 'DILEWATI: butuh SKP Sales/TM Disetujui tanpa realisasi, berkategori promosi, dengan akun cabang yang boleh bertindak dan akun Pusat di perusahaan itu / induknya';
+    raise notice 'DILEWATI: butuh SKP Sales/TM Disetujui tanpa realisasi, beraktivitas klaim, dengan akun cabang yang boleh bertindak dan akun Pusat di perusahaan itu / induknya';
     return;
   end if;
 
@@ -99,7 +99,7 @@ begin
     delete from public.claim_document_type_uploaders where document_type_id = v_doc;
   end if;
   delete from public.claim_item_verifications where campaign_id = v_skp;
-  select count(*) into v_reqs from public.claim_requirements where promotion_category_id = v_cat;
+  select count(*) into v_reqs from public.claim_activity_documents where claim_activity_id = v_act;
 
   -- Tanpa pengguna login = hak layanan.
   perform set_config('request.jwt.claims', '', true);
@@ -205,7 +205,7 @@ begin
   if v_n <> 1 then raise exception 'GAGAL: harus ada satu item Nilai Invoice yang menunggu'; end if;
   select count(*) into v_n from public.claim_item_verifications
    where campaign_id = v_skp and item_type = 'document';
-  if v_n <> v_reqs then raise exception 'GAGAL: item dokumen harus sejumlah syarat kategori (% dari %)', v_n, v_reqs; end if;
+  if v_n <> v_reqs then raise exception 'GAGAL: item dokumen harus sejumlah daftar aktivitas (% dari %)', v_n, v_reqs; end if;
 
   select e.note into v_note
     from public.claim_events e

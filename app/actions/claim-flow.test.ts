@@ -22,6 +22,7 @@ vi.mock("@/lib/claim-flow-route-data", () => ({
   fetchUserRecipients: vi.fn(),
   fetchPusatDocumentStatus: vi.fn(),
   fetchActiveFinanceIds: vi.fn(),
+  fetchClaimActivityMissing: vi.fn(),
 }));
 
 import {
@@ -45,6 +46,7 @@ import {
 import { insertNotifications } from "@/lib/notifications";
 import {
   fetchActiveFinanceIds,
+  fetchClaimActivityMissing,
   fetchMissingClaimDocumentNames,
   fetchPusatDocumentStatus,
   fetchPusatOfficerIds,
@@ -67,6 +69,7 @@ const CAMPAIGN = {
   name: "Promo Natal",
   skp_number: "0012/WWI/12/2026",
   promotion_category_id: "cat-1",
+  claim_activity_id: "act-1",
   distributor_id: "edm",
   region_id: "jkt",
   is_national: false,
@@ -91,6 +94,7 @@ function setup(
     campaign?: Record<string, unknown> | null;
     officerIds?: string[];
     rpcError?: { message: string } | null;
+    activityMissing?: boolean;
   } = {}
 ) {
   const {
@@ -114,6 +118,7 @@ function setup(
   vi.mocked(createAdminClient).mockReturnValue({ rpc } as never);
 
   vi.mocked(fetchPusatOfficerIds).mockResolvedValue(officerIds);
+  vi.mocked(fetchClaimActivityMissing).mockResolvedValue(opts.activityMissing ?? false);
   vi.mocked(fetchMissingClaimDocumentNames).mockResolvedValue(["Faktur Pajak"]);
   vi.mocked(fetchUserRecipients).mockResolvedValue([
     { id: "meriana", email: "meriana@example.com", name: "Meriana" },
@@ -186,6 +191,38 @@ describe("sendToPusatAction", () => {
 
     expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.sendStatusClosed });
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("daftar dokumen kurang dihitung dari Aktivitas Klaim SKP", async () => {
+    setup();
+    await sendToPusatAction("camp-1");
+    expect(fetchMissingClaimDocumentNames).toHaveBeenCalledWith(
+      expect.anything(),
+      "camp-1",
+      "act-1"
+    );
+  });
+
+  it("Aktivitas Klaim yang wajib tetapi kosong menahan Kirim, Teruskan, dan Submit", async () => {
+    const error = { error: CLAIM_FLOW_MESSAGES.activityMissing };
+    const invoice = { invoiceNumber: "INV-1", invoiceAmount: 1000, invoiceDate: "2026-12-01" };
+
+    const send = setup({ activityMissing: true });
+    expect(await sendToPusatAction("camp-1")).toEqual(error);
+    expect(send.rpc).not.toHaveBeenCalled();
+
+    const submit = setup({ activityMissing: true, officerIds: [] });
+    expect(await submitClaimDirectAction("camp-1", invoice)).toEqual(error);
+    expect(submit.rpc).not.toHaveBeenCalled();
+
+    const forward = setup({
+      activityMissing: true,
+      userId: "meriana",
+      campaign: { ...CAMPAIGN, status: "pusat_review" },
+    });
+    vi.mocked(fetchPusatDocumentStatus).mockResolvedValue({ required: false, fileCount: 0 });
+    expect(await forwardToFinanceAction("camp-1", invoice)).toEqual(error);
+    expect(forward.rpc).not.toHaveBeenCalled();
   });
 
   it("cabang di luar region SKP ditolak", async () => {

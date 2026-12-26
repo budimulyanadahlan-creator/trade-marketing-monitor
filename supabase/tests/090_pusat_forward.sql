@@ -4,7 +4,7 @@
 --
 -- Menguji (skenario yang sama dengan lib/claim-flow-route.test.ts):
 --   A. Siapa yang boleh meneruskan dan syarat invoice.
---   B. Syarat Surat Pengantar Klaim bila kategori mewajibkannya.
+--   B. Syarat Surat Pengantar Klaim bila aktivitas mewajibkannya.
 --   C. Hasil Teruskan — status, nominal klaim, baris realisasi, item
 --      verifikasi, riwayat, pemegang klaim.
 --   D. Klaim yang kembali ke Pusat pada siklus yang sama memperbarui baris
@@ -37,7 +37,7 @@ declare
   v_cabang  uuid;
   v_pusat   uuid;
   v_skp     uuid;
-  v_cat     uuid;
+  v_act     uuid;
   v_spent0  numeric;
   v_row     public.campaigns;
   v_real    public.realizations;
@@ -50,10 +50,10 @@ begin
     return;
   end if;
 
-  -- SKP biasa Disetujui, tanpa realisasi, punya kategori promosi + akun cabang
+  -- SKP biasa Disetujui, tanpa realisasi, punya aktivitas klaim + akun cabang
   -- yang boleh bertindak (bukan Pusat) + akun Pusat untuk dijadikan petugas.
-  select c.id, c.promotion_category_id, c.actual_spent, h.id, p.id
-    into v_skp, v_cat, v_spent0, v_cabang, v_pusat
+  select c.id, c.claim_activity_id, c.actual_spent, h.id, p.id
+    into v_skp, v_act, v_spent0, v_cabang, v_pusat
     from public.campaigns c
     join public.departments dep on dep.id = c.department_id
     join public.distributors d on d.id = c.distributor_id
@@ -69,25 +69,25 @@ begin
    where c.status = 'approved'
      and c.is_national is not true
      and c.parent_campaign_id is null
-     and c.promotion_category_id is not null
+     and c.claim_activity_id is not null
      and not exists (select 1 from public.realizations z where z.campaign_id = c.id)
      and lower(trim(dep.name)) in ('sales', 'trade marketing')
    order by c.created_at desc
    limit 1;
 
   if v_skp is null then
-    raise notice 'DILEWATI: butuh SKP Sales/TM Disetujui tanpa realisasi, berkategori promosi, dengan akun cabang yang boleh bertindak dan akun Pusat di perusahaan itu / induknya';
+    raise notice 'DILEWATI: butuh SKP Sales/TM Disetujui tanpa realisasi, beraktivitas klaim, dengan akun cabang yang boleh bertindak dan akun Pusat di perusahaan itu / induknya';
     return;
   end if;
 
-  -- Keadaan bersih: hanya v_pusat petugas Pusat; kategori mewajibkan Surat
+  -- Keadaan bersih: hanya v_pusat petugas Pusat; aktivitas mewajibkan Surat
   -- Pengantar Klaim; belum ada file dokumen klaim maupun item verifikasi.
   delete from public.claim_document_type_uploaders where document_type_id = v_doc;
   insert into public.claim_document_type_uploaders (document_type_id, user_id, created_by)
   values (v_doc, v_pusat, v_admin);
-  insert into public.claim_requirements (promotion_category_id, document_type_id)
-  values (v_cat, v_doc)
-  on conflict (promotion_category_id, document_type_id) do nothing;
+  insert into public.claim_activity_documents (claim_activity_id, document_type_id, is_required)
+  values (v_act, v_doc, true)
+  on conflict (claim_activity_id, document_type_id) do update set is_required = true;
   delete from public.campaign_files where campaign_id = v_skp and document_type_id is not null;
   delete from public.claim_item_verifications where campaign_id = v_skp;
 
@@ -187,7 +187,7 @@ begin
   raise notice 'A LOLOS: pelaku dan syarat invoice';
 
   -- ============================================================
-  -- B. Surat Pengantar Klaim wajib bila kategori mencantumkannya
+  -- B. Surat Pengantar Klaim wajib bila aktivitas mewajibkannya
   -- ============================================================
   delete from public.campaign_files where campaign_id = v_skp and document_type_id = v_doc;
   v_caught := false;
@@ -195,10 +195,10 @@ begin
     perform public.forward_claim_to_finance(v_skp, v_pusat, 'INV-090', 1000000, v_today);
   exception when others then v_caught := true;
   end;
-  if not v_caught then raise exception 'GAGAL: Teruskan tanpa file Surat Pengantar Klaim harus ditolak bila kategori mewajibkannya'; end if;
+  if not v_caught then raise exception 'GAGAL: Teruskan tanpa file Surat Pengantar Klaim harus ditolak bila aktivitas mewajibkannya'; end if;
 
-  -- Kategori tidak mewajibkannya → tanpa file pun boleh (dicek lewat hasil C).
-  delete from public.claim_requirements where promotion_category_id = v_cat and document_type_id = v_doc;
+  -- Aktivitas tidak mewajibkannya → tanpa file pun boleh (dicek lewat hasil C).
+  delete from public.claim_activity_documents where claim_activity_id = v_act and document_type_id = v_doc;
   raise notice 'B LOLOS: syarat Surat Pengantar Klaim';
 
   -- ============================================================
@@ -235,13 +235,13 @@ begin
     raise exception 'GAGAL: item verifikasi nominal harus dibuat (pending)';
   end if;
   select count(*) into v_n
-    from public.claim_requirements r
-   where r.promotion_category_id = v_cat
+    from public.claim_activity_documents r
+   where r.claim_activity_id = v_act
      and not exists (
        select 1 from public.claim_item_verifications civ
         where civ.campaign_id = v_skp and civ.document_type_id = r.document_type_id
      );
-  if v_n <> 0 then raise exception 'GAGAL: setiap dokumen wajib kategori harus punya item verifikasi'; end if;
+  if v_n <> 0 then raise exception 'GAGAL: setiap dokumen aktivitas harus punya item verifikasi'; end if;
 
   if not exists (
     select 1 from public.claim_events e

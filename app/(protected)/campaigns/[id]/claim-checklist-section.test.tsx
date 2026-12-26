@@ -7,7 +7,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: 
 vi.mock("@/lib/email", () => ({}));
 vi.mock("@/app/actions/claim-checklist", () => ({ upsertClaimChecklistAction: vi.fn() }));
 
-const { ClaimChecklistSection } = await import("./campaign-detail-client");
+const { ClaimChecklistSection, OtherClaimDocumentsSection } = await import("./campaign-detail-client");
 const { upsertClaimChecklistAction } = await import("@/app/actions/claim-checklist");
 const upsert = upsertClaimChecklistAction as ReturnType<typeof vi.fn>;
 
@@ -18,6 +18,7 @@ function doc(id: string, isFulfilled: boolean, withFile = false): ClaimDocument 
   return {
     documentTypeId: id,
     name: `Dokumen ${id}`,
+    isRequired: true,
     isFulfilled,
     files: withFile
       ? [{ id: `f-${id}`, fileName: "bukti.jpg", uploadedBy: "dist-1", uploaderName: "Budi Cabang", uploadedAt: "2026-01-01T00:00:00Z", isLatest: true }]
@@ -66,6 +67,23 @@ describe("ClaimChecklistSection", () => {
     // Server says otherwise (e.g. the last file was removed elsewhere).
     rerender(section([doc("a", false), doc("b", false)]));
     expect(checkbox("a").checked).toBe(false);
+  });
+
+  it("dokumen opsional berlabel dan tidak dihitung dalam kesiapan", () => {
+    render(section([doc("a", true, true), { ...doc("vat", false), isRequired: false }]));
+    expect(screen.getByText("1/1 dokumen siap")).toBeTruthy();
+    expect(screen.getAllByText("Opsional")).toHaveLength(1);
+  });
+
+  it("Dokumen lain hanya muncul bila ada isinya, dan hanya bisa dibuka", () => {
+    const { container, rerender } = render(<OtherClaimDocumentsSection documents={[]} />);
+    expect(container.innerHTML).toBe("");
+
+    const { documentTypeId, name, files } = doc("nota", true, true);
+    rerender(<OtherClaimDocumentsSection documents={[{ documentTypeId, name, files }]} />);
+    expect(screen.getByText("Dokumen lain")).toBeTruthy();
+    // Satu tombol: buka file. Tidak ada hapus, upload, atau verifikasi.
+    expect(screen.getAllByRole("button")).toHaveLength(1);
   });
 
   it("shows who uploaded each claim document file", () => {

@@ -1,3 +1,7 @@
+// SUDAH TIDAK DIPAKAI sejak migrasi 107: skrip ini membaca syarat dokumen per
+// kategori yang lama, sehingga menjalankannya akan menambah dokumen yang tidak
+// diminta ke klaim yang sedang diperiksa Finance. Disimpan sebagai arsip.
+//
 // One-off: backfill claim_item_verifications for every campaign that's
 // already at claim_submitted or later, so the self-heal call inside
 // app/(protected)/campaigns/[id]/page.tsx (ensureClaimItemVerifications) can
@@ -28,6 +32,10 @@ const TARGET_STATUSES = [
 ];
 
 async function main() {
+  throw new Error(
+    "Skrip ini sudah tidak dipakai: item verifikasi kini dibuat database dari Aktivitas Klaim (migrasi 107)."
+  );
+
   const envPath = path.join(REPO_ROOT, ".env.local");
   const env = Object.fromEntries(
     fs
