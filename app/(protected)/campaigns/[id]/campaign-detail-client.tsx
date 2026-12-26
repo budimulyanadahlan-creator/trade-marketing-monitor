@@ -56,6 +56,7 @@ import {
 } from "@/app/actions/national-skp";
 import { toast } from "sonner";
 import { formatDate, formatIDR } from "@/lib/utils";
+import { claimFileVersionTag } from "@/lib/claim-document-files";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import { getStatusConfig } from "@/lib/campaign-status";
 import {
@@ -535,14 +536,14 @@ function ClaimFileRow({
   file,
   canDelete,
   onDeleted,
-  showVersionTag = false,
+  versionTag = null,
 }: {
   file: ClaimDocument["files"][number];
   canDelete: boolean;
   onDeleted: () => void;
   // Phase 3 (Loop Revisi): re-uploads never delete the old file, so once an
   // item has more than one file, tell latest from stale at a glance.
-  showVersionTag?: boolean;
+  versionTag?: "terbaru" | "usang" | null;
 }) {
   const [opening, setOpening] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -588,7 +589,7 @@ function ClaimFileRow({
         onClick={open}
         disabled={opening}
         className={`flex items-center gap-1.5 text-xs transition-colors ${
-          showVersionTag && !file.isLatest
+          versionTag === "usang"
             ? "text-slate-500 hover:text-slate-400"
             : "text-emerald-400 hover:text-emerald-300"
         }`}
@@ -605,15 +606,15 @@ function ClaimFileRow({
       <span className="text-[11px] text-slate-500 whitespace-nowrap">
         oleh {file.uploaderName ?? "—"}
       </span>
-      {showVersionTag && (
+      {versionTag && (
         <span
           className={`text-[10px] rounded-full px-1.5 py-0.5 border whitespace-nowrap ${
-            file.isLatest
+            versionTag === "terbaru"
               ? "text-emerald-400 border-emerald-500/30 bg-emerald-500/10"
               : "text-slate-500 border-slate-600/40 bg-slate-500/10"
           }`}
         >
-          {file.isLatest ? "terbaru" : "usang"}
+          {versionTag}
         </span>
       )}
       {canDelete && (
@@ -1436,7 +1437,7 @@ export function ClaimChecklistSection({
                       file={f}
                       canDelete={canDeleteFile(f)}
                       onDeleted={() => router.refresh()}
-                      showVersionTag={doc.files.length > 1}
+                      versionTag={claimFileVersionTag(doc.name, doc.files.length, f.isLatest)}
                     />
                   ))}
                   {canUpload && (
