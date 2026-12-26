@@ -83,7 +83,7 @@ begin
   -- Keadaan bersih: hanya v_pusat petugas Pusat; aktivitas mewajibkan Surat
   -- Pengantar Klaim dan filenya sudah ada; belum ada item verifikasi maupun
   -- riwayat klaim.
-  delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+  delete from public.claim_document_type_uploaders where user_id is not null;
   insert into public.claim_document_type_uploaders (document_type_id, user_id, created_by)
   values (v_doc, v_pusat, v_admin);
   insert into public.claim_activity_documents (claim_activity_id, document_type_id, is_required)
@@ -186,7 +186,7 @@ begin
   -- B. Klaim macet: penunjukan petugas Pusat dicabut saat Menunggu Pusat
   -- ============================================================
   perform public.pull_claim_back_to_pusat(v_skp, v_admin);
-  delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+  delete from public.claim_document_type_uploaders where user_id is not null;
   if exists (select 1 from public.claim_pusat_officer_ids(v_skp)) then
     raise exception 'GAGAL: prasyarat B — SKP uji tidak boleh lagi punya petugas Pusat';
   end if;

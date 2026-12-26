@@ -96,7 +96,7 @@ begin
   -- Keadaan bersih: tidak ada petugas Pusat sama sekali (jalur tanpa Pusat),
   -- belum ada item verifikasi.
   if v_doc is not null then
-    delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+    delete from public.claim_document_type_uploaders where user_id is not null;
   end if;
   delete from public.claim_item_verifications where campaign_id = v_skp;
   select count(*) into v_reqs from public.claim_activity_documents where claim_activity_id = v_act;
@@ -167,7 +167,7 @@ begin
     exception when others then v_caught := true;
     end;
     if not v_caught then raise exception 'GAGAL: perusahaan ber-petugas Pusat tidak boleh Submit Klaim langsung (admin)'; end if;
-    delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+    delete from public.claim_document_type_uploaders where user_id is not null;
   end if;
 
   select * into v_row from public.campaigns where id = v_skp;

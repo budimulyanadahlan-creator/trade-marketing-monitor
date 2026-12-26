@@ -18,9 +18,8 @@ vi.mock("@/lib/notifications", async (importOriginal) => ({
 }));
 vi.mock("@/lib/claim-flow-route-data", () => ({
   fetchPusatOfficerIds: vi.fn(),
-  fetchMissingClaimDocumentNames: vi.fn(),
+  fetchMissingClaimDocuments: vi.fn(),
   fetchUserRecipients: vi.fn(),
-  fetchPusatDocumentStatus: vi.fn(),
   fetchActiveFinanceIds: vi.fn(),
   fetchClaimActivityMissing: vi.fn(),
 }));
@@ -47,8 +46,7 @@ import { insertNotifications } from "@/lib/notifications";
 import {
   fetchActiveFinanceIds,
   fetchClaimActivityMissing,
-  fetchMissingClaimDocumentNames,
-  fetchPusatDocumentStatus,
+  fetchMissingClaimDocuments,
   fetchPusatOfficerIds,
   fetchUserRecipients,
 } from "@/lib/claim-flow-route-data";
@@ -95,6 +93,7 @@ function setup(
     officerIds?: string[];
     rpcError?: { message: string } | null;
     activityMissing?: boolean;
+    missingDocuments?: { pusat: string[]; cabang: string[] };
   } = {}
 ) {
   const {
@@ -119,7 +118,9 @@ function setup(
 
   vi.mocked(fetchPusatOfficerIds).mockResolvedValue(officerIds);
   vi.mocked(fetchClaimActivityMissing).mockResolvedValue(opts.activityMissing ?? false);
-  vi.mocked(fetchMissingClaimDocumentNames).mockResolvedValue(["Faktur Pajak"]);
+  vi.mocked(fetchMissingClaimDocuments).mockResolvedValue(
+    opts.missingDocuments ?? { pusat: [], cabang: ["Faktur Pajak"] }
+  );
   vi.mocked(fetchUserRecipients).mockResolvedValue([
     { id: "meriana", email: "meriana@example.com", name: "Meriana" },
   ]);
@@ -196,10 +197,17 @@ describe("sendToPusatAction", () => {
   it("daftar dokumen kurang dihitung dari Aktivitas Klaim SKP", async () => {
     setup();
     await sendToPusatAction("camp-1");
-    expect(fetchMissingClaimDocumentNames).toHaveBeenCalledWith(
+    expect(fetchMissingClaimDocuments).toHaveBeenCalledWith(
       expect.anything(),
-      "camp-1",
-      "act-1"
+      expect.objectContaining({ id: "camp-1", claim_activity_id: "act-1", distributor_id: "edm" })
+    );
+  });
+
+  it("kabar ke petugas Pusat hanya menyebut kekurangan cabang, bukan dokumen Pusat", async () => {
+    setup({ missingDocuments: { pusat: ["VAT Document"], cabang: ["Kwitansi Outlet"] } });
+    await sendToPusatAction("camp-1");
+    expect(sendClaimSentToPusatEmail).toHaveBeenCalledWith(
+      expect.objectContaining({ missingDocumentNames: ["Kwitansi Outlet"] })
     );
   });
 
@@ -220,7 +228,6 @@ describe("sendToPusatAction", () => {
       userId: "meriana",
       campaign: { ...CAMPAIGN, status: "pusat_review" },
     });
-    vi.mocked(fetchPusatDocumentStatus).mockResolvedValue({ required: false, fileCount: 0 });
     expect(await forwardToFinanceAction("camp-1", invoice)).toEqual(error);
     expect(forward.rpc).not.toHaveBeenCalled();
   });
@@ -296,14 +303,10 @@ describe("forwardToFinanceAction", () => {
 
   function setupForward(
     opts: Parameters<typeof setup>[0] & {
-      pusatDocument?: { required: boolean; fileCount: number };
       financeIds?: string[];
     } = {}
   ) {
     const result = setup({ userId: "meriana", profile: MERIANA, campaign: AT_PUSAT, ...opts });
-    vi.mocked(fetchPusatDocumentStatus).mockResolvedValue(
-      opts.pusatDocument ?? { required: true, fileCount: 1 }
-    );
     vi.mocked(fetchActiveFinanceIds).mockResolvedValue(opts.financeIds ?? ["rara"]);
     vi.mocked(fetchUserRecipients).mockResolvedValue([
       { id: "rara", email: "finance_admin@example.com", name: "Rara" },
@@ -421,16 +424,21 @@ describe("forwardToFinanceAction", () => {
     expect(rpc).toHaveBeenCalled();
   });
 
-  it("Surat Pengantar yang diwajibkan kategori tetapi belum ada filenya menolak penerusan", async () => {
-    const { rpc } = setupForward({ pusatDocument: { required: true, fileCount: 0 } });
+  it("dokumen Pusat wajib yang kosong menolak penerusan dan menyebut semua namanya", async () => {
+    const { rpc } = setupForward({
+      missingDocuments: { pusat: ["Surat Pengantar Klaim", "VAT Document"], cabang: [] },
+    });
     const result = await forwardToFinanceAction("camp-1", INVOICE);
 
-    expect(result).toEqual({ error: CLAIM_FLOW_MESSAGES.pusatDocumentMissing });
+    expect(result).toEqual({
+      error:
+        "Surat Pengantar Klaim, VAT Document belum diunggah — unggah dulu sebelum meneruskan ke Finance",
+    });
     expect(rpc).not.toHaveBeenCalled();
   });
 
-  it("kategori tanpa Surat Pengantar boleh diteruskan tanpa filenya", async () => {
-    setupForward({ pusatDocument: { required: false, fileCount: 0 } });
+  it("dokumen cabang yang kurang tidak menahan penerusan", async () => {
+    setupForward({ missingDocuments: { pusat: [], cabang: ["Kwitansi Outlet"] } });
     expect(await forwardToFinanceAction("camp-1", INVOICE)).toEqual({ success: true });
   });
 

@@ -86,7 +86,7 @@ begin
    limit 1;
 
   -- Keadaan bersih: hanya v_pusat petugas Pusat.
-  delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+  delete from public.claim_document_type_uploaders where user_id is not null;
   insert into public.claim_document_type_uploaders (document_type_id, user_id, created_by)
   values (v_doc, v_pusat, v_admin);
 

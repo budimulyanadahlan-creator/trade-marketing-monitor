@@ -404,7 +404,7 @@ export default async function CampaignsPage({
     if (myDocTypeIds.length > 0) {
       const candidates = (campaigns ?? []).filter(
         (c) =>
-          ["approved", "ongoing", "claim_submitted"].includes(c.status) &&
+          ["approved", "ongoing", "pusat_review", "claim_submitted"].includes(c.status) &&
           !c.is_national &&
           // Tanpa aktivitas = tanpa daftar dokumen, kecuali yang sudah di
           // Finance (daftarnya = item verifikasi).

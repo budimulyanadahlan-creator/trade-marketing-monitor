@@ -94,7 +94,7 @@ begin
   -- Keadaan bersih: tidak ada petugas Pusat (jalur tanpa Pusat), belum ada
   -- item verifikasi, awal siklus kosong.
   if v_doc is not null then
-    delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+    delete from public.claim_document_type_uploaders where user_id is not null;
   end if;
   delete from public.claim_item_verifications where campaign_id = v_skp;
 

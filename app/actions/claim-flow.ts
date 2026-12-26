@@ -23,8 +23,7 @@ import {
 import {
   fetchActiveFinanceIds,
   fetchClaimActivityMissing,
-  fetchMissingClaimDocumentNames,
-  fetchPusatDocumentStatus,
+  fetchMissingClaimDocuments,
   fetchPusatOfficerIds,
   fetchUserRecipients,
 } from "@/lib/claim-flow-route-data";
@@ -184,11 +183,10 @@ async function notifySentToPusat(
   if (opts.recipientIds.length === 0) return;
   const { campaign } = opts;
 
-  const missingDocumentNames = await fetchMissingClaimDocumentNames(
-    admin,
-    campaign.id,
-    campaign.claim_activity_id
-  ).catch(() => [] as string[]);
+  // Dokumen Pusat adalah tugas penerimanya sendiri, bukan kekurangan kiriman.
+  const missingDocumentNames = await fetchMissingClaimDocuments(admin, campaign)
+    .then((missing) => missing.cabang)
+    .catch(() => [] as string[]);
 
   try {
     await insertNotifications(admin, {
@@ -236,7 +234,8 @@ export type ForwardToFinanceInput = {
  * No. / Nilai / Tanggal Invoice. Fungsi database forward_claim_to_finance
  * (migrasi 090) menyimpan invoice sebagai baris realisasi, mengisi
  * claim_amount, memindah status, membuat item verifikasi, dan mencatat
- * riwayat dalam satu transaksi. Dokumen cabang yang kurang tidak memblokir.
+ * riwayat dalam satu transaksi. Dokumen Pusat wajib yang kosong memblokir;
+ * dokumen cabang yang kurang tidak.
  */
 export async function forwardToFinanceAction(
   campaignId: string,
@@ -274,12 +273,12 @@ export async function forwardToFinanceAction(
     };
 
     const admin = createAdminClient();
-    const [officerIds, pusatDocument, activityMissing] = await Promise.all([
+    const [officerIds, missingDocuments, activityMissing] = await Promise.all([
       fetchPusatOfficerIds(admin, {
         distributor_id: campaign.distributor_id ?? null,
         distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
       }),
-      fetchPusatDocumentStatus(admin, campaignId, campaign.claim_activity_id),
+      fetchMissingClaimDocuments(admin, campaign),
       fetchClaimActivityMissing(admin, campaign),
     ]);
 
@@ -289,7 +288,7 @@ export async function forwardToFinanceAction(
       officerIds,
       invoice,
       today: todayInJakarta(),
-      pusatDocument,
+      missingPusatDocuments: missingDocuments.pusat,
       activityMissing,
     });
     if (error) return { error };
@@ -368,11 +367,9 @@ async function notifyForwardedToFinance(
   const to = await fetchUserRecipients(admin, recipientIds);
   if (to.length === 0) return;
 
-  const missingDocumentNames = await fetchMissingClaimDocumentNames(
-    admin,
-    campaign.id,
-    campaign.claim_activity_id
-  ).catch(() => [] as string[]);
+  const missingDocumentNames = await fetchMissingClaimDocuments(admin, campaign)
+    .then((missing) => [...missing.pusat, ...missing.cabang])
+    .catch(() => [] as string[]);
 
   await sendClaimForwardedToFinanceEmail({
     to,

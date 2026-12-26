@@ -11,6 +11,7 @@ import {
   claimInvoiceOwner,
   forwardToFinanceError,
   isPusatDocumentTypeName,
+  missingRequiredDocuments,
   isPusatRouteClaim,
   todayInJakarta,
   pullBackToPusatError,
@@ -204,7 +205,7 @@ describe("forwardToFinanceError", () => {
     officerIds: ["meriana"],
     invoice: { number: "INV-001", amount: 1_500_000, date: "2026-12-17" },
     today: "2026-12-18",
-    pusatDocument: { required: true, fileCount: 1 },
+    missingPusatDocuments: [],
   };
 
   it("petugas Pusat efektif meneruskan klaim Menunggu Pusat", () => {
@@ -249,16 +250,13 @@ describe("forwardToFinanceError", () => {
     );
   });
 
-  it("Surat Pengantar wajib ada filenya bila kategori mewajibkannya", () => {
-    expect(
-      forwardToFinanceError({ ...base, pusatDocument: { required: true, fileCount: 0 } })
-    ).toBe(CLAIM_FLOW_MESSAGES.pusatDocumentMissing);
-  });
-
-  it("kategori yang tidak mewajibkan Surat Pengantar boleh diteruskan tanpa filenya", () => {
-    expect(
-      forwardToFinanceError({ ...base, pusatDocument: { required: false, fileCount: 0 } })
-    ).toBeNull();
+  it("dokumen Pusat yang kosong menahan, sekalipun admin, dan semua namanya disebut", () => {
+    const missingPusatDocuments = ["Surat Pengantar Klaim", "VAT Document", "WHT 23"];
+    for (const actor of [base.actor, { id: "adm", role: "admin" }]) {
+      expect(forwardToFinanceError({ ...base, actor, missingPusatDocuments })).toBe(
+        "Surat Pengantar Klaim, VAT Document, WHT 23 belum diunggah — unggah dulu sebelum meneruskan ke Finance"
+      );
+    }
   });
 
   it("Aktivitas Klaim wajib tetapi kosong → ditolak, sekalipun oleh admin", () => {
@@ -267,6 +265,45 @@ describe("forwardToFinanceError", () => {
         CLAIM_FLOW_MESSAGES.activityMissing
       );
     }
+  });
+});
+
+describe("missingRequiredDocuments", () => {
+  const doc = (
+    name: string,
+    over: Partial<{ isRequired: boolean; hasFile: boolean; locked: boolean }> = {}
+  ) => ({ name, isRequired: true, hasFile: false, locked: false, ...over });
+
+  it("dokumen terkunci = tugas Pusat, sisanya tugas cabang; urutan dipertahankan", () => {
+    expect(
+      missingRequiredDocuments([
+        doc("Kwitansi Outlet"),
+        doc("Surat Pengantar Klaim", { locked: true }),
+        doc("VAT Document", { locked: true }),
+        doc("Agreement Store"),
+      ])
+    ).toEqual({
+      pusat: ["Surat Pengantar Klaim", "VAT Document"],
+      cabang: ["Kwitansi Outlet", "Agreement Store"],
+    });
+  });
+
+  it("VAT Rafaksi yang opsional tidak menahan walaupun terkunci", () => {
+    expect(
+      missingRequiredDocuments([doc("VAT Document", { locked: true, isRequired: false })])
+    ).toEqual({ pusat: [], cabang: [] });
+  });
+
+  it("file siapa pun memenuhi syarat, termasuk VAT lama dari cabang", () => {
+    expect(
+      missingRequiredDocuments([doc("VAT Document", { locked: true, hasFile: true })])
+    ).toEqual({ pusat: [], cabang: [] });
+  });
+
+  it("perusahaan tanpa petugas Pusat: tidak ada yang terkunci, tidak ada yang menahan", () => {
+    expect(
+      missingRequiredDocuments([doc("Surat Pengantar Klaim"), doc("VAT Document")])
+    ).toEqual({ pusat: [], cabang: ["Surat Pengantar Klaim", "VAT Document"] });
   });
 });
 
@@ -1070,7 +1107,7 @@ describe("admin di setiap tahap (Fase 10)", () => {
           officerIds,
           invoice,
           today,
-          pusatDocument: { required: true, fileCount: 1 },
+          missingPusatDocuments: [],
         })
       ).toBeNull();
       expect(
@@ -1107,7 +1144,7 @@ describe("admin di setiap tahap (Fase 10)", () => {
           officerIds,
           invoice,
           today,
-          pusatDocument: { required: false, fileCount: 0 },
+          missingPusatDocuments: [],
         })
       ).toBeNull();
       expect(
@@ -1172,7 +1209,7 @@ describe("admin di setiap tahap (Fase 10)", () => {
           officerIds: [],
           invoice: { ...invoice, amount: 0 },
           today,
-          pusatDocument: { required: false, fileCount: 0 },
+          missingPusatDocuments: [],
         })
       ).toBe(m.invoiceAmountInvalid);
       expect(

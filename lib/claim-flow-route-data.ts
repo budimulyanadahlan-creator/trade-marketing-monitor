@@ -1,12 +1,18 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
-import type { AppointedUploader, SpecialUploaderCampaign } from "@/lib/claim-document-uploaders";
+import {
+  effectiveSpecialUploaderIds,
+  type AppointedUploader,
+  type SpecialUploaderCampaign,
+} from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
 import {
   PUSAT_DOCUMENT_TYPE_NAME,
   isPusatDocumentTypeName,
+  missingRequiredDocuments,
   pusatOfficerIds,
   pusatRouteOutcomeRecipientIds,
+  type MissingClaimDocuments,
 } from "@/lib/claim-flow-route";
 import {
   CLAIM_ACTIVITY_OPTIONS_SELECT,
@@ -104,63 +110,53 @@ async function fetchRequiredActivityDocuments(
 }
 
 /**
- * Nama dokumen wajib Aktivitas Klaim SKP yang belum punya file sama sekali,
- * urut sesuai urutan jenis dokumen. Untuk isi notifikasi — bukan pengaman.
- * Dipakai saat klaim baru dikirim / diteruskan, jadi daftarnya selalu dari
- * aktivitas (item verifikasi yang baru dibuat sama isinya).
+ * Dokumen wajib Aktivitas Klaim SKP yang belum punya file sama sekali, dipisah
+ * menurut penyedianya (missingRequiredDocuments), urut sesuai urutan jenis
+ * dokumen. Bahan forwardToFinanceError dan isi notifikasi. Dipakai saat klaim
+ * dikirim / diteruskan, jadi daftarnya selalu dari aktivitas (item verifikasi
+ * yang baru dibuat sama isinya).
  */
-export async function fetchMissingClaimDocumentNames(
+export async function fetchMissingClaimDocuments(
   admin: Admin,
-  campaignId: string,
-  claimActivityId: string | null
-): Promise<string[]> {
-  if (!claimActivityId) return [];
+  campaign: {
+    id: string;
+    claim_activity_id: string | null;
+    distributor_id: string | null;
+    distributor: { parent_distributor_id: string | null } | null;
+  }
+): Promise<MissingClaimDocuments> {
+  if (!campaign.claim_activity_id) return { pusat: [], cabang: [] };
 
-  const [documents, { data: files, error: fileErr }] = await Promise.all([
-    fetchRequiredActivityDocuments(admin, claimActivityId),
+  const [documents, appointedByDocType, { data: files, error: fileErr }] = await Promise.all([
+    fetchRequiredActivityDocuments(admin, campaign.claim_activity_id),
+    fetchAppointedUploadersByDocType(admin),
     admin
       .from("campaign_files")
       .select("document_type_id")
-      .eq("campaign_id", campaignId)
+      .eq("campaign_id", campaign.id)
       .not("document_type_id", "is", null),
   ]);
   if (fileErr) throw new Error(fileErr.message);
 
   const withFile = new Set((files ?? []).map((f) => f.document_type_id));
-  return documents
-    .filter((d) => !withFile.has(d.documentTypeId))
-    // Surat Pengantar Klaim adalah tugas petugas Pusat sendiri, bukan
-    // kekurangan kiriman cabang.
-    .filter((d) => d.name && !isPusatDocumentTypeName(d.name))
-    .sort((a, b) => a.sortOrder - b.sortOrder)
-    .map((d) => d.name);
-}
-
-/**
- * Keadaan Surat Pengantar Klaim pada sebuah SKP: `required` bila Aktivitas
- * Klaimnya mewajibkan dokumen itu, `fileCount` = jumlah
- * file yang sudah diunggah untuk jenis dokumen itu. Bahan forwardToFinanceError.
- */
-export async function fetchPusatDocumentStatus(
-  admin: Admin,
-  campaignId: string,
-  claimActivityId: string | null
-): Promise<{ required: boolean; fileCount: number }> {
-  if (!claimActivityId) return { required: false, fileCount: 0 };
-
-  const docTypeIds = (await fetchRequiredActivityDocuments(admin, claimActivityId))
-    .filter((d) => isPusatDocumentTypeName(d.name))
-    .map((d) => d.documentTypeId);
-  if (docTypeIds.length === 0) return { required: false, fileCount: 0 };
-
-  const { count, error: fileErr } = await admin
-    .from("campaign_files")
-    .select("id", { count: "exact", head: true })
-    .eq("campaign_id", campaignId)
-    .in("document_type_id", docTypeIds);
-  if (fileErr) throw new Error(fileErr.message);
-
-  return { required: true, fileCount: count ?? 0 };
+  const uploaderCampaign = {
+    distributor_id: campaign.distributor_id,
+    distributor_parent_id: campaign.distributor?.parent_distributor_id ?? null,
+  };
+  return missingRequiredDocuments(
+    documents
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name))
+      .map((d) => ({
+        name: d.name || "Dokumen",
+        isRequired: true,
+        hasFile: withFile.has(d.documentTypeId),
+        locked:
+          effectiveSpecialUploaderIds(
+            uploaderCampaign,
+            appointedByDocType.get(d.documentTypeId) ?? []
+          ).length > 0,
+      }))
+  );
 }
 
 /** ID semua akun Finance aktif — penerima notifikasi klaim yang sampai ke Finance. */

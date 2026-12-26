@@ -57,6 +57,12 @@ describe("specialUploaderWorklistPriority", () => {
     }
   });
 
+  it("Menunggu Pusat tanpa file → prioritas 2: Teruskan tertahan sampai filenya ada", () => {
+    const c = { ...base, status: "pusat_review" };
+    expect(specialUploaderWorklistPriority(c, false, null)).toBe(2);
+    expect(specialUploaderWorklistPriority(c, true, null)).toBeNull();
+  });
+
   it("Klaim Diajukan tanpa file → prioritas 2", () => {
     const c = { ...base, status: "claim_submitted" };
     expect(specialUploaderWorklistPriority(c, false, "pending")).toBe(2);
@@ -186,6 +192,40 @@ describe("computeSpecialUploaderWorklist", () => {
         ],
       })
     ).toEqual({ "c-1": 1 });
+  });
+});
+
+describe("daftar kerja dengan beberapa dokumen terkunci", () => {
+  const VAT = "dt-vat";
+  const both = new Map([
+    [SURAT, [uploader()]],
+    [VAT, [uploader()]],
+  ]);
+  const campaigns = [campaign({ status: "claim_submitted" })];
+  const files = [{ campaign_id: "c-1", document_type_id: SURAT }];
+
+  it("Surat Pengantar sudah ada tetapi VAT wajib belum → tetap masuk", () => {
+    expect(
+      worklist({
+        campaigns,
+        appointedByDocType: both,
+        documentLists: new Map([["c-1", listed(SURAT, VAT)]]),
+        files,
+      })
+    ).toEqual({ "c-1": 2 });
+  });
+
+  it("VAT opsional yang kosong tidak ditunggu", () => {
+    expect(
+      worklist({
+        campaigns,
+        appointedByDocType: both,
+        documentLists: new Map([
+          ["c-1", [...listed(SURAT), { documentTypeId: VAT, isRequired: false }]],
+        ]),
+        files,
+      })
+    ).toEqual({});
   });
 });
 

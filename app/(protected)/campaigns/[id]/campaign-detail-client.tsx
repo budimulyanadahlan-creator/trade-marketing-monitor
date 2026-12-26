@@ -79,8 +79,9 @@ import {
   claimInvoiceError,
   claimInvoiceOverBudget,
   claimInvoiceOwner,
-  isPusatDocumentTypeName,
   isPusatRouteClaim,
+  missingRequiredDocuments,
+  pusatDocumentsMissingMessage,
   todayInJakarta,
   type ClaimInvoiceOwner,
 } from "@/lib/claim-flow-route";
@@ -2435,8 +2436,8 @@ function SendToPusatDialog({
             </div>
           ) : (
             <p className="text-xs text-slate-400">
-              Semua dokumen wajib sudah diunggah. Selama klaim menunggu Pusat, dokumen tidak dapat
-              diubah.
+              Semua dokumen wajib cabang sudah diunggah. Selama klaim menunggu Pusat, dokumen tidak
+              dapat diubah.
             </p>
           )}
         </div>
@@ -2664,8 +2665,8 @@ function PullBackToPusatDialog({
 // ============================================================
 // Teruskan ke Finance Dialog (Alur Klaim via Pusat Fase 3)
 //
-// Petugas Pusat mengisi No. / Nilai / Tanggal Invoice. Surat Pengantar Klaim
-// yang diwajibkan kategori tetapi belum ada filenya memblokir; dokumen cabang
+// Petugas Pusat mengisi No. / Nilai / Tanggal Invoice. Dokumen wajib yang
+// terkunci untuk Pusat tetapi belum ada filenya memblokir; dokumen cabang
 // yang kurang hanya peringatan. Server memeriksa ulang (forwardToFinanceError
 // + fungsi forward_claim_to_finance).
 //
@@ -2679,7 +2680,7 @@ function ForwardToFinanceDialog({
   requestedBudget,
   missingBranchDocs,
   optionalDocs,
-  pusatDocumentMissing,
+  missingPusatDocs,
   open,
   onOpenChange,
 }: {
@@ -2694,8 +2695,8 @@ function ForwardToFinanceDialog({
   missingBranchDocs: string[];
   /** Dokumen opsional yang belum ada filenya (pengingat). */
   optionalDocs: string[];
-  /** Surat Pengantar Klaim diwajibkan kategori tetapi belum diunggah (pemblokir). */
-  pusatDocumentMissing: boolean;
+  /** Dokumen wajib yang terkunci untuk Pusat dan belum ada filenya (pemblokir). */
+  missingPusatDocs: string[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
@@ -2800,11 +2801,11 @@ function ForwardToFinanceDialog({
             invoiceAmount={parsedAmount}
           />
 
-          {pusatDocumentMissing && (
+          {missingPusatDocs.length > 0 && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5">
               <p className="flex items-start gap-2 text-xs font-medium text-rose-200">
                 <TriangleAlert className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
-                {CLAIM_FLOW_MESSAGES.pusatDocumentMissing}
+                {pusatDocumentsMissingMessage(missingPusatDocs)}
               </p>
             </div>
           )}
@@ -2835,7 +2836,7 @@ function ForwardToFinanceDialog({
             >
               Batal
             </Button>
-            <Button type="submit" disabled={isPending || pusatDocumentMissing}>
+            <Button type="submit" disabled={isPending || missingPusatDocs.length > 0}>
               {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
               {missingBranchDocs.length > 0 ? "Tetap teruskan" : "Teruskan ke Finance"}
             </Button>
@@ -4015,13 +4016,17 @@ export function CampaignDetailClient({
     distributorCanAct &&
     SEND_TO_PUSAT_STATUSES.includes(campaign.status);
   // Dokumen wajib yang belum ada filenya — peringatan di dialog, bukan
-  // pemblokir. Dokumen terkunci (Surat Pengantar) adalah tugas Pusat.
+  // pemblokir. Dokumen terkunci adalah tugas Pusat dan menahan Teruskan.
   // SKP Dibayar memulai siklus baru, jadi memakai daftar siklus berikutnya.
-  const sendToPusatMissingDocs =
-    nextCycleMissingDocs ??
-    claimDocuments
-      .filter((d) => d.isRequired && d.files.length === 0 && !d.specialUpload?.locked)
-      .map((d) => d.name);
+  const missingDocuments = missingRequiredDocuments(
+    claimDocuments.map((d) => ({
+      name: d.name,
+      isRequired: d.isRequired,
+      hasFile: d.files.length > 0,
+      locked: !!d.specialUpload?.locked,
+    }))
+  );
+  const sendToPusatMissingDocs = nextCycleMissingDocs ?? missingDocuments.cabang;
   // Dokumen opsional yang belum ada filenya: pengingat di dialog Teruskan ke
   // Finance dan Submit Klaim, tidak menahan.
   const optionalDocsWithoutFile =
@@ -4033,12 +4038,6 @@ export function CampaignDetailClient({
   // memeriksa ulang (forwardToFinanceError + fungsi forward_claim_to_finance).
   const canActAtPusat = isAtPusat && (pusatStage.isOfficer || isAdminOrSuperadmin);
   const canForwardToFinance = canActAtPusat && !claimActivityMissing;
-  const pusatDocumentMissing = claimDocuments.some(
-    (d) => d.isRequired && isPusatDocumentTypeName(d.name) && d.files.length === 0
-  );
-  const forwardMissingBranchDocs = claimDocuments
-    .filter((d) => d.isRequired && d.files.length === 0 && !isPusatDocumentTypeName(d.name))
-    .map((d) => d.name);
   const [forwardOpen, setForwardOpen] = useState(false);
   // Fase 4: petugas Pusat (atau admin) mengembalikan klaim dengan catatan;
   // akun yang mengirim klaim (atau admin) menariknya kembali. Keduanya hanya
@@ -4570,7 +4569,11 @@ export function CampaignDetailClient({
             </p>
             <p className="text-xs text-yellow-300/80 mt-0.5">
               {pusatStage.isOfficer
-                ? "Klaim ini menunggu Anda. Unggah Surat Pengantar Klaim di checklist dokumen di bawah, lalu isi invoice dan teruskan ke Finance. Dokumen cabang terkunci selama klaim di tahap Pusat."
+                ? `Klaim ini menunggu Anda. ${
+                    missingDocuments.pusat.length > 0
+                      ? `Unggah ${missingDocuments.pusat.join(", ")} di checklist dokumen di bawah, lalu isi`
+                      : "Dokumen Pusat yang wajib sudah lengkap. Isi"
+                  } invoice dan teruskan ke Finance. Dokumen cabang terkunci selama klaim di tahap Pusat.`
                 : isAdminOrSuperadmin
                   ? "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Sebagai admin Anda dapat meneruskan, mengembalikan, atau menariknya atas nama Pusat / cabang."
                 : canWithdrawFromPusat
@@ -4630,7 +4633,7 @@ export function CampaignDetailClient({
             <p className="text-sm font-medium text-sky-200">Klaim sudah diteruskan ke Finance</p>
             <p className="text-xs text-sky-300/80 mt-0.5">
               {canPullBackToPusat
-                ? "Perlu memperbaiki invoice atau Surat Pengantar Klaim? Tarik klaim ini ke Pusat selama Finance belum menyetujuinya, perbaiki, lalu teruskan lagi."
+                ? "Perlu memperbaiki invoice atau dokumen Pusat? Tarik klaim ini ke Pusat selama Finance belum menyetujuinya, perbaiki, lalu teruskan lagi."
                 : "Klaim sedang diverifikasi Finance. Setelah diteruskan, hanya petugas Pusat yang dapat menarik klaim ini kembali — hubungi Pusat bila ada yang perlu diperbaiki."}
             </p>
           </div>
@@ -4682,9 +4685,9 @@ export function CampaignDetailClient({
           campaignId={campaign.id}
           draft={claimInvoiceDraft}
           requestedBudget={campaign.requested_budget}
-          missingBranchDocs={forwardMissingBranchDocs}
+          missingBranchDocs={missingDocuments.cabang}
           optionalDocs={optionalDocsWithoutFile}
-          pusatDocumentMissing={pusatDocumentMissing}
+          missingPusatDocs={missingDocuments.pusat}
           open={forwardOpen}
           onOpenChange={setForwardOpen}
         />

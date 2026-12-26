@@ -4,11 +4,11 @@
  *
  * Sebuah SKP masuk daftar kerja sebuah akun bila akun itu pengunggah khusus
  * efektif untuk jenis dokumen yang ada di daftar dokumen SKP itu
- * (lib/claim-document-list.ts), status SKP Disetujui / Berjalan / Klaim
- * Diajukan, dan belum ada file jenis itu ATAU itemnya sedang diminta revisi.
+ * (lib/claim-document-list.ts), status SKP Disetujui / Berjalan / Menunggu
+ * Pusat / Klaim Diajukan, dan belum ada file jenis itu ATAU itemnya sedang diminta revisi.
  * Dokumen opsional hanya masuk saat diminta revisi.
  *
- * Urutan: diminta revisi (1) → Klaim Diajukan tanpa file (2) → Disetujui /
+ * Urutan: diminta revisi (1) → Menunggu Pusat / Klaim Diajukan tanpa file (2) → Disetujui /
  * Berjalan tanpa file (3). SKP induk nasional dan klaim turunan yang
  * dibatalkan tidak pernah masuk; klaim turunan aktif masuk.
  *
@@ -50,6 +50,8 @@ export function specialUploaderWorklistPriority(
   if (campaign.status === "approved" || campaign.status === "ongoing") {
     return hasFile ? null : 3;
   }
+  // Klaim menunggu di Pusat: Teruskan tertahan sampai filenya ada.
+  if (campaign.status === "pusat_review") return hasFile ? null : 2;
   if (campaign.status === "claim_submitted") {
     if (itemStatus === "accepted") return null;
     if (itemStatus === "revision_requested") return 1;
@@ -125,6 +127,6 @@ export const SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS: Record<
   string
 > = {
   1: "Revisi diminta",
-  2: "Klaim sudah diajukan",
+  2: "Klaim sudah dikirim",
   3: "Belum diunggah",
 };

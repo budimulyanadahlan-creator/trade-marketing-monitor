@@ -71,8 +71,6 @@ export const CLAIM_FLOW_MESSAGES = {
   invoiceAmountInvalid: "Nilai Invoice harus lebih dari 0",
   invoiceDateRequired: "Tanggal Invoice harus diisi",
   invoiceDateFuture: "Tanggal Invoice tidak boleh lebih dari hari ini",
-  pusatDocumentMissing:
-    "Surat Pengantar Klaim belum diunggah — unggah dulu sebelum meneruskan ke Finance",
   returnNotOfficer: "Hanya petugas Pusat atau admin yang dapat mengembalikan klaim ke cabang",
   returnStatusClosed: "Hanya klaim berstatus Menunggu Pusat yang dapat dikembalikan ke cabang",
   returnNoteRequired: "Catatan untuk cabang harus diisi",
@@ -191,13 +189,38 @@ export function claimInvoiceError(invoice: ClaimInvoiceInput, today: string): st
   return null;
 }
 
+/** Nama dokumen wajib yang belum ada filenya, dipisah menurut penyedianya. */
+export type MissingClaimDocuments = {
+  /** Terkunci untuk Pusat pada SKP ini: menahan Teruskan ke Finance. */
+  pusat: string[];
+  /** Tugas cabang: hanya peringatan. */
+  cabang: string[];
+};
+
+/**
+ * Pembagiannya mengikuti kunci (pengunggah khusus efektif), bukan nama dokumen
+ * (Aktivitas Klaim Fase 8). Dokumen opsional tidak pernah dihitung. Padanan
+ * database untuk bagian `pusat`: claim_missing_pusat_documents (migrasi 109).
+ */
+export function missingRequiredDocuments(
+  documents: { name: string; isRequired: boolean; hasFile: boolean; locked: boolean }[]
+): MissingClaimDocuments {
+  const missing = documents.filter((d) => d.isRequired && !d.hasFile);
+  return {
+    pusat: missing.filter((d) => d.locked).map((d) => d.name),
+    cabang: missing.filter((d) => !d.locked).map((d) => d.name),
+  };
+}
+
+export function pusatDocumentsMissingMessage(names: string[]): string {
+  return `${names.join(", ")} belum diunggah — unggah dulu sebelum meneruskan ke Finance`;
+}
+
 /**
  * Pesan penolakan Teruskan ke Finance, atau null jika boleh.
  *
- * `pusatDocument` = keadaan Surat Pengantar Klaim pada SKP ini: `required`
- * bila Aktivitas Klaim SKP mewajibkan dokumen itu. File
- * hanya wajib bila `required`. Dokumen cabang yang kurang tidak diperiksa di
- * sini — itu hanya peringatan.
+ * `missingPusatDocuments` = bagian `pusat` dari missingRequiredDocuments.
+ * Dokumen cabang yang kurang tidak diperiksa di sini — itu hanya peringatan.
  */
 export function forwardToFinanceError(input: {
   actor: { id: string; role: string };
@@ -205,7 +228,7 @@ export function forwardToFinanceError(input: {
   officerIds: string[];
   invoice: ClaimInvoiceInput;
   today: string;
-  pusatDocument: { required: boolean; fileCount: number };
+  missingPusatDocuments: string[];
   /** SKP wajib beraktivitas klaim tetapi masih kosong (claimActivityMissing). */
   activityMissing?: boolean;
 }): string | null {
@@ -216,8 +239,8 @@ export function forwardToFinanceError(input: {
   if (input.activityMissing) return m.activityMissing;
   const invoiceError = claimInvoiceError(input.invoice, input.today);
   if (invoiceError) return invoiceError;
-  if (input.pusatDocument.required && input.pusatDocument.fileCount === 0) {
-    return m.pusatDocumentMissing;
+  if (input.missingPusatDocuments.length > 0) {
+    return pusatDocumentsMissingMessage(input.missingPusatDocuments);
   }
   return null;
 }
@@ -515,7 +538,7 @@ export function cancelClaimPusatRouteError(campaign: {
 // Di klaim jalur Pusat, permintaan revisi Finance langsung ke pemilik item —
 // tanpa memindahkan klaim kembali ke Menunggu Pusat:
 //   - dokumen cabang                            → pemegang klaim (pengirim)
-//   - dokumen terkunci (Surat Pengantar Klaim)  → pengunggah khususnya
+//   - dokumen terkunci (Surat Pengantar, VAT, …) → pengunggah khususnya
 //   - Nilai Invoice                             → petugas Pusat
 // Petugas Pusat selalu mendapat salinan. Klaim Diajukan lama dan klaim jalur
 // langsung tidak memakai aturan ini (lib/distributor-notification-recipients.ts).

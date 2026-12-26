@@ -9,7 +9,7 @@
  * skrip sekali jalan scripts/cleanup-locked-claim-checklists.mjs.
  *
  * Dilepas: centang item TERKUNCI yang tercentang TANPA file, pada SKP
- * berstatus Disetujui / Berjalan / Klaim Diajukan, selama item verifikasinya
+ * berstatus Disetujui / Berjalan / Menunggu Pusat / Klaim Diajukan, selama item verifikasinya
  * belum Accept. Tidak pernah: file apa pun, item yang sudah di-Accept, SKP
  * yang sudah lewat verifikasi, SKP induk nasional, item tidak terkunci.
  *
@@ -24,7 +24,12 @@ import {
 } from "@/lib/claim-document-uploaders";
 
 /** Sama dengan jendela status pengunggah khusus (specialDocumentWindowError). */
-export const LOCKED_CHECKLIST_CLEANUP_STATUSES = ["approved", "ongoing", "claim_submitted"];
+export const LOCKED_CHECKLIST_CLEANUP_STATUSES = [
+  "approved",
+  "ongoing",
+  "pusat_review",
+  "claim_submitted",
+];
 
 export type CleanupCampaign = {
   id: string;

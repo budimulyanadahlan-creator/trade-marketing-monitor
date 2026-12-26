@@ -63,6 +63,7 @@ const { isActiveSpecialUploader } = await import("@/lib/claim-document-uploaders
 const STATUS_LABELS = {
   approved: "Disetujui",
   ongoing: "Berjalan",
+  pusat_review: "Menunggu Pusat",
   claim_submitted: "Klaim Diajukan",
 };
 
@@ -267,7 +268,7 @@ function compute(state) {
   if (state.docTypeIds.length === 0) return [];
   const inWindow = new Set(state.campaigns.map((c) => c.id));
   console.log(
-    `Diperiksa: ${state.campaigns.length} SKP Disetujui/Berjalan/Klaim Diajukan, ` +
+    `Diperiksa: ${state.campaigns.length} SKP Disetujui/Berjalan/Menunggu Pusat/Klaim Diajukan, ` +
       `${state.checklists.filter((r) => inWindow.has(r.campaign_id)).length} centang dokumen berpengunggah khusus di antaranya ` +
       `(${state.checklists.length} di semua status), ${state.files.length} file.`
   );

@@ -86,7 +86,7 @@ describe("computeLockedChecklistCleanup", () => {
     ).toHaveLength(1);
   });
 
-  it.each(["approved", "ongoing", "claim_submitted"])("status %s masuk", (status) => {
+  it.each(["approved", "ongoing", "pusat_review", "claim_submitted"])("status %s masuk", (status) => {
     expect(run({ campaigns: [campaign({ status })] })).toHaveLength(1);
   });
 

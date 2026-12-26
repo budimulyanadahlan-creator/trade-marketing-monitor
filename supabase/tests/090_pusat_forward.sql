@@ -82,7 +82,7 @@ begin
 
   -- Keadaan bersih: hanya v_pusat petugas Pusat; aktivitas mewajibkan Surat
   -- Pengantar Klaim; belum ada file dokumen klaim maupun item verifikasi.
-  delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+  delete from public.claim_document_type_uploaders where user_id is not null;
   insert into public.claim_document_type_uploaders (document_type_id, user_id, created_by)
   values (v_doc, v_pusat, v_admin);
   insert into public.claim_activity_documents (claim_activity_id, document_type_id, is_required)

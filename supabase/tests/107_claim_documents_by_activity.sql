@@ -65,7 +65,7 @@ begin
   perform set_config('request.jwt.claims', '', true);
   perform set_config('request.jwt.claim.sub', '', true);
 
-  delete from public.claim_document_type_uploaders where document_type_id = v_surat;
+  delete from public.claim_document_type_uploaders where user_id is not null;
   insert into public.claim_document_type_uploaders (document_type_id, user_id, created_by)
   values (v_surat, v_pusat.id, v_admin);
 
@@ -249,7 +249,7 @@ begin
   -- 6. Submit Klaim langsung (tanpa petugas Pusat)
   -- ============================================================
   update public.campaigns set status = 'approved' where id = v_skp0;
-  delete from public.claim_document_type_uploaders where document_type_id = v_surat;
+  delete from public.claim_document_type_uploaders where user_id is not null;
 
   v_msg := null;
   begin

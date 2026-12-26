@@ -74,8 +74,9 @@ begin
     return;
   end if;
 
-  -- Keadaan bersih: hanya v_pusat yang ditunjuk untuk Surat Pengantar Klaim.
-  delete from public.claim_document_type_uploaders where document_type_id = v_doc;
+  -- Keadaan bersih: v_pusat satu-satunya pengunggah khusus, hanya untuk Surat
+  -- Pengantar Klaim.
+  delete from public.claim_document_type_uploaders where user_id is not null;
   delete from public.campaign_files where campaign_id = v_skp and document_type_id is not null;
 
   -- ============================================================
