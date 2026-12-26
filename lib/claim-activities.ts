@@ -68,3 +68,65 @@ export function claimActivityError(
   }
   return submitting && list.length > 1 ? CLAIM_ACTIVITY_REQUIRED_ERROR : null;
 }
+
+// ============================================================
+// "Ubah Aktivitas" oleh admin (Fase 4). Padanan di database: fungsi
+// change_campaign_claim_activity dan trigger campaigns_claim_activity_guard
+// (migrasi 106).
+// ============================================================
+
+/** Klaim sudah sampai Finance: daftar dokumennya tidak boleh berubah lagi. */
+export const CLAIM_AT_FINANCE_STATUSES: readonly string[] = [
+  "claim_submitted",
+  "claim_verified",
+  "ready_to_pay",
+  "paid",
+  "completed",
+];
+
+/**
+ * Pesan penolakan "Ubah Aktivitas", atau null jika boleh. Klaim turunan selalu
+ * mengikuti SKP induknya; SKP lain terkunci sejak Klaim Diajukan.
+ */
+export function claimActivityChangeBlocker(campaign: {
+  status: string;
+  parent_campaign_id?: string | null;
+}): string | null {
+  if (campaign.parent_campaign_id) {
+    return "Aktivitas Klaim pada klaim turunan mengikuti SKP induknya. Ubah di SKP induk.";
+  }
+  if (CLAIM_AT_FINANCE_STATUSES.includes(campaign.status)) {
+    return "Aktivitas Klaim tidak dapat diubah karena klaim sudah sampai Finance";
+  }
+  return null;
+}
+
+export type ClaimActivityChangeOutcome = {
+  /** Aktivitas SKP ini berubah (dan tercatat). */
+  changed: boolean;
+  /** Klaim turunan yang ikut berubah. */
+  childrenChanged: number;
+  /** Klaim turunan yang sudah sampai Finance dan dibiarkan. */
+  childrenSkipped: number;
+};
+
+/** Kalimat hasil "Ubah Aktivitas" untuk admin. */
+export function claimActivityChangeSummary({
+  changed,
+  childrenChanged,
+  childrenSkipped,
+}: ClaimActivityChangeOutcome): string {
+  const parts: string[] = [];
+  if (changed) {
+    parts.push("Aktivitas Klaim berhasil diubah.");
+    if (childrenChanged > 0) parts.push(`${childrenChanged} klaim turunan ikut berubah.`);
+  } else if (childrenChanged > 0) {
+    parts.push(`${childrenChanged} klaim turunan disamakan dengan SKP induk.`);
+  } else {
+    parts.push("Tidak ada perubahan Aktivitas Klaim.");
+  }
+  if (childrenSkipped > 0) {
+    parts.push(`${childrenSkipped} klaim turunan sudah sampai Finance dan tidak berubah.`);
+  }
+  return parts.join(" ");
+}

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  claimActivityChangeBlocker,
+  claimActivityChangeSummary,
   claimActivityError,
   claimActivityOptionsByCategory,
   resolveClaimActivity,
@@ -81,5 +83,51 @@ describe("claimActivityError", () => {
   it("kategori dengan satu atau tanpa aktivitas tidak mewajibkan pilihan", () => {
     expect(claimActivityError(options[FOC], null, { submitting: true })).toBeNull();
     expect(claimActivityError(undefined, null, { submitting: true })).toBeNull();
+  });
+});
+
+describe("claimActivityChangeBlocker — Ubah Aktivitas oleh admin", () => {
+  it.each(["draft", "submitted", "approved_l1", "approved", "ongoing", "pusat_review", "rejected"])(
+    "boleh selama klaim belum sampai Finance (%s)",
+    (status) => {
+      expect(claimActivityChangeBlocker({ status, parent_campaign_id: null })).toBeNull();
+    }
+  );
+
+  it.each(["claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"])(
+    "ditolak sejak klaim sampai Finance (%s)",
+    (status) => {
+      expect(claimActivityChangeBlocker({ status })).toBe(
+        "Aktivitas Klaim tidak dapat diubah karena klaim sudah sampai Finance"
+      );
+    }
+  );
+
+  it("klaim turunan tidak diubah sendiri, apa pun statusnya", () => {
+    for (const status of ["approved", "claim_submitted"]) {
+      expect(claimActivityChangeBlocker({ status, parent_campaign_id: "induk" })).toBe(
+        "Aktivitas Klaim pada klaim turunan mengikuti SKP induknya. Ubah di SKP induk."
+      );
+    }
+  });
+});
+
+describe("claimActivityChangeSummary", () => {
+  const summary = (changed: boolean, childrenChanged = 0, childrenSkipped = 0) =>
+    claimActivityChangeSummary({ changed, childrenChanged, childrenSkipped });
+
+  it("SKP biasa", () => {
+    expect(summary(true)).toBe("Aktivitas Klaim berhasil diubah.");
+    expect(summary(false)).toBe("Tidak ada perubahan Aktivitas Klaim.");
+  });
+
+  it("induk Nasional menyebut jumlah turunan yang ikut dan yang tidak", () => {
+    expect(summary(true, 2, 1)).toBe(
+      "Aktivitas Klaim berhasil diubah. 2 klaim turunan ikut berubah. 1 klaim turunan sudah sampai Finance dan tidak berubah."
+    );
+    expect(summary(false, 1)).toBe("1 klaim turunan disamakan dengan SKP induk.");
+    expect(summary(false, 0, 3)).toBe(
+      "Tidak ada perubahan Aktivitas Klaim. 3 klaim turunan sudah sampai Finance dan tidak berubah."
+    );
   });
 });

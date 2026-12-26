@@ -43,10 +43,12 @@ import {
 import { CampaignDetailClient, type ChildOwnerOption } from "./campaign-detail-client";
 import {
   CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityChangeBlocker,
   claimActivityOptionsByCategory,
   type ClaimActivityCategoryJoin,
+  type ClaimActivityOption,
 } from "@/lib/claim-activities";
-import type { CampaignRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
+import type { CampaignRow, CampaignClaimActivityChangeRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
 export type ClaimDocumentFile = {
   id: string;
@@ -241,6 +243,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: claimEventsRaw },
     { data: depotsRaw },
     { data: depotChangesRaw },
+    { data: claimActivityChangesRaw },
   ] = await Promise.all([
     supabase
       .from("users")
@@ -305,6 +308,12 @@ export default async function CampaignDetailPage({ params }: Props) {
     supabase
       .from("campaign_depot_changes")
       .select("*, actor:users!campaign_depot_changes_actor_id_fkey(full_name)")
+      .eq("campaign_id", id)
+      .order("created_at", { ascending: false }),
+    // Catatan "Ubah Aktivitas": RLS mengikuti hak baca SKP (migrasi 106).
+    supabase
+      .from("campaign_claim_activity_changes")
+      .select("*, actor:users!campaign_claim_activity_changes_actor_id_fkey(full_name)")
       .eq("campaign_id", id)
       .order("created_at", { ascending: false }),
   ]);
@@ -594,6 +603,27 @@ export default async function CampaignDetailPage({ params }: Props) {
       .eq("region_id", campaign.region_id)
       .eq("is_active", true);
     correctionDepots = data;
+  }
+
+  // "Ubah Aktivitas" (Aktivitas Klaim Fase 4): pilihan aktivitas kategori SKP
+  // ini untuk admin/superadmin. null = tombol tidak ditampilkan; database tetap
+  // memeriksa ulang (migrasi 106).
+  let claimActivityChangeOptions: ClaimActivityOption[] | null = null;
+  if (
+    (userRole === "admin" || userRole === "superadmin") &&
+    campaign.promotion_category_id &&
+    !claimActivityChangeBlocker(campaign)
+  ) {
+    const { data } = await supabase
+      .from("claim_activity_categories")
+      .select(CLAIM_ACTIVITY_OPTIONS_SELECT)
+      .eq("promotion_category_id", campaign.promotion_category_id);
+    if (data) {
+      claimActivityChangeOptions =
+        claimActivityOptionsByCategory(data as unknown as ClaimActivityCategoryJoin[])[
+          campaign.promotion_category_id
+        ] ?? [];
+    }
   }
 
   // Claim checklist data. "user" is included from Phase 2 onward so the SKP
@@ -943,6 +973,11 @@ export default async function CampaignDetailPage({ params }: Props) {
       attachedDepots={attachedDepots}
       correctionDepots={correctionDepots}
       depotChanges={(depotChangesRaw ?? []) as unknown as (CampaignDepotChangeRow & {
+        actor: { full_name: string } | null;
+      })[]}
+      claimActivityChangeOptions={claimActivityChangeOptions}
+      claimActivityChanges={(claimActivityChangesRaw ??
+        []) as unknown as (CampaignClaimActivityChangeRow & {
         actor: { full_name: string } | null;
       })[]}
       files={files}

@@ -22,8 +22,10 @@ import {
 import { canEditCampaignDraft, NOT_EDITOR_ERROR } from "@/lib/campaign-edit-access";
 import {
   CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityChangeBlocker,
   claimActivityError,
   claimActivityOptionsByCategory,
+  type ClaimActivityChangeOutcome,
   type ClaimActivityCategoryJoin,
 } from "@/lib/claim-activities";
 
@@ -649,6 +651,66 @@ export async function changeCampaignDepotsAction(
     revalidatePath("/campaigns");
     revalidatePath(`/campaigns/${campaignId}`);
     return { changed: data === true };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
+  }
+}
+
+// ============================================================
+// UBAH AKTIVITAS (admin/superadmin — Aktivitas Klaim Fase 4)
+// ============================================================
+
+export type ChangeCampaignClaimActivityResult =
+  | { error: string }
+  | ({ error?: undefined } & ClaimActivityChangeOutcome);
+
+/**
+ * Mengganti Aktivitas Klaim SKP tanpa mengubah status, approval, atau mengirim
+ * notifikasi. Ditolak pada klaim turunan dan sejak klaim sampai Finance. Pada
+ * SKP induk Nasional, klaim turunan yang belum sampai Finance ikut diganti.
+ * Semuanya, termasuk catatan perubahannya, ditulis satu fungsi database
+ * (migrasi 106) yang memeriksa ulang peran, status, dan kecocokan kategori.
+ */
+export async function changeCampaignClaimActivityAction(
+  campaignId: string,
+  claimActivityId: string
+): Promise<ChangeCampaignClaimActivityResult> {
+  try {
+    const { supabase, profile } = await requireActiveUser();
+    if (profile.role !== "admin" && profile.role !== "superadmin") {
+      return { error: "Hanya admin yang dapat mengubah Aktivitas Klaim SKP ini" };
+    }
+
+    const parsed = z
+      .object({
+        campaignId: z.string().uuid("SKP tidak valid"),
+        claimActivityId: z.string().uuid("Aktivitas Klaim harus dipilih"),
+      })
+      .safeParse({ campaignId, claimActivityId });
+    if (!parsed.success) return { error: parsed.error.issues[0].message };
+
+    const { data: campaign } = await supabase
+      .from("campaigns")
+      .select("status, parent_campaign_id")
+      .eq("id", parsed.data.campaignId)
+      .maybeSingle();
+    if (!campaign) return { error: "SKP tidak ditemukan" };
+    const blocker = claimActivityChangeBlocker(campaign);
+    if (blocker) return { error: blocker };
+
+    const { data, error } = await supabase.rpc("change_campaign_claim_activity", {
+      p_campaign_id: parsed.data.campaignId,
+      p_claim_activity_id: parsed.data.claimActivityId,
+    });
+    if (error) return { error: error.message };
+
+    revalidatePath("/campaigns");
+    revalidatePath(`/campaigns/${campaignId}`);
+    return {
+      changed: data?.changed === true,
+      childrenChanged: data?.children_changed ?? 0,
+      childrenSkipped: data?.children_skipped ?? 0,
+    };
   } catch (e) {
     return { error: e instanceof Error ? e.message : "Terjadi kesalahan" };
   }

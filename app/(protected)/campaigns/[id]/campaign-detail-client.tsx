@@ -103,7 +103,10 @@ import {
   acceptClaimItemAction,
   requestClaimItemRevisionAction,
 } from "@/app/actions/claim-verification";
-import { changeCampaignDepotsAction } from "@/app/actions/campaigns";
+import {
+  changeCampaignClaimActivityAction,
+  changeCampaignDepotsAction,
+} from "@/app/actions/campaigns";
 import {
   campaignDepotLabel,
   depotOptionsForCampaign,
@@ -112,9 +115,15 @@ import {
 import { formatAuditTimestamp } from "@/lib/posm";
 import { DepotCheckboxList } from "../depot-checkbox-list";
 import { CampaignFormModal } from "../campaign-form-modal";
-import type { ClaimActivityOptions } from "@/lib/claim-activities";
+import {
+  claimActivityChangeBlocker,
+  claimActivityChangeSummary,
+  type ClaimActivityOption,
+  type ClaimActivityOptions,
+} from "@/lib/claim-activities";
 import type {
   CampaignRow,
+  CampaignClaimActivityChangeRow,
   CampaignDepotChangeRow,
   CampaignFileRow,
   ApprovalHistoryRow,
@@ -176,6 +185,10 @@ type DepotChangeWithActor = CampaignDepotChangeRow & {
   actor: { full_name: string } | null;
 };
 
+type ClaimActivityChangeWithActor = CampaignClaimActivityChangeRow & {
+  actor: { full_name: string } | null;
+};
+
 /** Akun distributor yang boleh dipilih sebagai pemegang klaim baru (Fase 10). */
 export type ClaimHolderOption = { id: string; full_name: string };
 
@@ -197,6 +210,13 @@ interface Props {
   correctionDepots: DepotListRow[] | null;
   /** Catatan "Ubah Depo", terbaru di atas. */
   depotChanges: DepotChangeWithActor[];
+  /**
+   * Pilihan aktivitas kategori SKP ini untuk "Ubah Aktivitas"; hanya terisi
+   * untuk admin/superadmin selama klaim belum sampai Finance.
+   */
+  claimActivityChangeOptions?: ClaimActivityOption[] | null;
+  /** Catatan "Ubah Aktivitas", terbaru di atas. */
+  claimActivityChanges?: ClaimActivityChangeWithActor[];
   files: CampaignFileRow[];
   approvalHistory: ApprovalHistoryWithActor[];
   realizations: RealizationWithCreator[];
@@ -1941,6 +1961,109 @@ function DepotChangesSection({ changes }: { changes: DepotChangeWithActor[] }) {
 }
 
 // ============================================================
+// Ubah Aktivitas — admin/superadmin, selama klaim belum sampai Finance
+// (Aktivitas Klaim Fase 4)
+// ============================================================
+
+function ChangeClaimActivityDialog({
+  campaignId,
+  options,
+  currentId,
+  isNational,
+  onClose,
+}: {
+  campaignId: string;
+  options: ClaimActivityOption[];
+  currentId: string;
+  isNational: boolean;
+  onClose: () => void;
+}) {
+  const [selectedId, setSelectedId] = useState(
+    options.some((o) => o.id === currentId) ? currentId : ""
+  );
+  const [isPending, startTransition] = useTransition();
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    startTransition(async () => {
+      const result = await changeCampaignClaimActivityAction(campaignId, selectedId);
+      if (result.error !== undefined) {
+        toast.error(result.error);
+        return;
+      }
+      const message = claimActivityChangeSummary(result);
+      if (result.changed || result.childrenChanged > 0) toast.success(message);
+      else toast.info(message);
+      onClose();
+    });
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !isPending && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Ubah Aktivitas</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <p className="text-sm text-slate-400">
+            Status SKP tidak berubah dan tidak perlu approval ulang. Perubahan dicatat di halaman
+            ini.
+            {isNational &&
+              " Klaim turunan yang belum sampai Finance ikut berubah; yang sudah di Finance tidak."}
+          </p>
+          <div className="space-y-1.5">
+            <Label htmlFor="change-claim-activity">Aktivitas Klaim</Label>
+            <Select
+              id="change-claim-activity"
+              value={selectedId}
+              onChange={(e) => setSelectedId(e.target.value)}
+              placeholder="Pilih Aktivitas Klaim"
+            >
+              {options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose} disabled={isPending}>
+              Batal
+            </Button>
+            <Button type="submit" disabled={isPending || !selectedId}>
+              {isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+              Simpan
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ClaimActivityChangesSection({ changes }: { changes: ClaimActivityChangeWithActor[] }) {
+  return (
+    <div className="rounded-xl border border-white/8 bg-white/2 p-6">
+      <h2 className="text-sm font-semibold text-slate-300 mb-3 uppercase tracking-wider">
+        Riwayat Perubahan Aktivitas Klaim
+      </h2>
+      <ol className="divide-y divide-white/6">
+        {changes.map((c) => (
+          <li key={c.id} className="py-3 first:pt-0 last:pb-0">
+            <p className="text-xs text-slate-500">
+              {c.actor?.full_name ?? "—"} · {formatAuditTimestamp(c.created_at)}
+            </p>
+            <p className="mt-1 text-sm text-slate-200">
+              {c.before_name ?? "Belum ditentukan"} → {c.after_name}
+            </p>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+// ============================================================
 // Transfer Claim Holder Dialog (Fase 10)
 // ============================================================
 
@@ -3561,6 +3684,8 @@ export function CampaignDetailClient({
   attachedDepots,
   correctionDepots,
   depotChanges,
+  claimActivityChangeOptions = null,
+  claimActivityChanges = [],
   files,
   approvalHistory,
   realizations,
@@ -3603,6 +3728,7 @@ export function CampaignDetailClient({
   const router = useRouter();
   const [editOpen, setEditOpen] = useState(false);
   const [changeDepotsOpen, setChangeDepotsOpen] = useState(false);
+  const [changeActivityOpen, setChangeActivityOpen] = useState(false);
   const statusCfg = getStatusConfig(campaign.status, {
     isChildClaim: !!campaign.parent_campaign_id,
   });
@@ -3616,6 +3742,15 @@ export function CampaignDetailClient({
   // Server memeriksa ulang peran dan kecocokan depo (migrasi 101).
   const canChangeDepots =
     isAdminOrSuperadmin && !!campaign.distributor_id && !!attachedDepots && !!correctionDepots;
+  // Server memeriksa ulang peran, status, dan kecocokan kategori (migrasi 106).
+  // Kategori beraktivitas tunggal sudah terisi sendiri: tidak ada yang diubah.
+  const canChangeClaimActivity =
+    isAdminOrSuperadmin &&
+    !!claimActivityChangeOptions &&
+    !claimActivityChangeBlocker(campaign) &&
+    (claimActivityChangeOptions.length > 1 ||
+      (claimActivityChangeOptions.length === 1 &&
+        claimActivityChangeOptions[0].id !== campaign.claim_activity_id));
   const canMakeNational =
     isAdminOrSuperadmin && !isNational && !isNationalChild && campaign.status === "approved";
 
@@ -4515,7 +4650,27 @@ export function CampaignDetailClient({
                 : null
             }
           />
-          <DetailRow label="Aktivitas Klaim" value={campaign.claim_activity?.name} />
+          <DetailRow
+            label="Aktivitas Klaim"
+            value={
+              canChangeClaimActivity ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <span>{campaign.claim_activity?.name ?? "—"}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setChangeActivityOpen(true)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Ubah Aktivitas
+                  </Button>
+                </div>
+              ) : (
+                campaign.claim_activity?.name
+              )
+            }
+          />
           <DetailRow label="AA" value={campaign.action_approval?.name} />
           <DetailRow label="Vendor" value={campaign.vendor?.name} />
           <DetailRow
@@ -4742,6 +4897,20 @@ export function CampaignDetailClient({
       {claimEvents.length > 0 && <ClaimHistorySection events={claimEvents} />}
 
       {depotChanges.length > 0 && <DepotChangesSection changes={depotChanges} />}
+
+      {claimActivityChanges.length > 0 && (
+        <ClaimActivityChangesSection changes={claimActivityChanges} />
+      )}
+
+      {canChangeClaimActivity && changeActivityOpen && (
+        <ChangeClaimActivityDialog
+          campaignId={campaign.id}
+          options={claimActivityChangeOptions}
+          currentId={campaign.claim_activity_id ?? ""}
+          isNational={isNational}
+          onClose={() => setChangeActivityOpen(false)}
+        />
+      )}
 
       {canChangeDepots && changeDepotsOpen && (
         <ChangeDepotsDialog

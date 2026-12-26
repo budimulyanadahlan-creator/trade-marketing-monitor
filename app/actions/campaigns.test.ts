@@ -13,6 +13,7 @@ import {
   createDistributorReceiptAction,
   getCampaignEditDataAction,
   changeCampaignDepotsAction,
+  changeCampaignClaimActivityAction,
 } from "./campaigns";
 import { createClient } from "@/lib/supabase/server";
 
@@ -890,5 +891,118 @@ describe("Aktivitas Klaim di form SKP", () => {
     const { captured } = setup([]);
     expect((await submitWith(null)).error).toBeUndefined();
     expect(captured.payload).toMatchObject({ claim_activity_id: null });
+  });
+});
+
+// -------------------------------------------------------
+// "Ubah Aktivitas" oleh admin (Aktivitas Klaim Fase 4). Penerusan ke klaim
+// turunan dan pencatatannya terjadi di fungsi database
+// change_campaign_claim_activity (supabase/tests/106).
+// -------------------------------------------------------
+
+describe("changeCampaignClaimActivityAction", () => {
+  const activityId = "33333333-3333-4333-8333-333333333333";
+  const rpcResult = (changed: boolean, children_changed = 0, children_skipped = 0) => ({
+    data: { changed, children_changed, children_skipped },
+    error: null,
+  });
+
+  function setupChange(
+    role: string,
+    campaign: { status: string; parent_campaign_id: string | null } | null,
+    result: { data: unknown; error: { message: string } | null } = rpcResult(true)
+  ) {
+    const rpc = vi.fn().mockResolvedValue(result);
+    const from = vi.fn().mockImplementation((table: string) => {
+      if (table === "users") return makeQueryChain({ role, is_active: true });
+      if (table === "campaigns") {
+        return {
+          select: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockReturnThis(),
+          maybeSingle: vi.fn().mockResolvedValue({ data: campaign }),
+        };
+      }
+      throw new Error(`Tabel tak terduga: ${table}`);
+    });
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue({
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from,
+      rpc,
+    });
+    return { rpc };
+  }
+
+  const approved = { status: "approved", parent_campaign_id: null };
+
+  it.each(["user", "manager", "finance", "distributor"])(
+    "role %s ditolak tanpa menyentuh database",
+    async (role) => {
+      const { rpc } = setupChange(role, approved);
+      expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+        error: "Hanya admin yang dapat mengubah Aktivitas Klaim SKP ini",
+      });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["admin", "superadmin"])(
+    "%s: aktivitas, turunan, dan catatannya ditulis lewat satu panggilan database",
+    async (role) => {
+      const { rpc } = setupChange(role, approved, rpcResult(true, 2, 1));
+      expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+        changed: true,
+        childrenChanged: 2,
+        childrenSkipped: 1,
+      });
+      expect(rpc.mock.calls).toEqual([
+        ["change_campaign_claim_activity", { p_campaign_id: uuid, p_claim_activity_id: activityId }],
+      ]);
+    }
+  );
+
+  it("pilihan yang sama dilaporkan tidak berubah", async () => {
+    setupChange("admin", approved, rpcResult(false));
+    expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+      changed: false,
+      childrenChanged: 0,
+      childrenSkipped: 0,
+    });
+  });
+
+  it.each(["claim_submitted", "claim_verified", "ready_to_pay", "paid", "completed"])(
+    "klaim sudah sampai Finance (%s): ditolak sebelum memanggil database",
+    async (status) => {
+      const { rpc } = setupChange("admin", { status, parent_campaign_id: null });
+      expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+        error: "Aktivitas Klaim tidak dapat diubah karena klaim sudah sampai Finance",
+      });
+      expect(rpc).not.toHaveBeenCalled();
+    }
+  );
+
+  it("klaim turunan ditolak: aktivitasnya mengikuti SKP induk", async () => {
+    const { rpc } = setupChange("admin", { status: "approved", parent_campaign_id: uuid });
+    expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+      error: "Aktivitas Klaim pada klaim turunan mengikuti SKP induknya. Ubah di SKP induk.",
+    });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("SKP tidak ada, id tidak valid, dan penolakan database", async () => {
+    const missing = setupChange("admin", null);
+    expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({
+      error: "SKP tidak ditemukan",
+    });
+    expect(missing.rpc).not.toHaveBeenCalled();
+
+    const bad = setupChange("admin", approved);
+    expect(await changeCampaignClaimActivityAction(uuid, "")).toEqual({
+      error: "Aktivitas Klaim harus dipilih",
+    });
+    expect(bad.rpc).not.toHaveBeenCalled();
+
+    const message = "Aktivitas Klaim tidak termasuk pilihan kategori promosi SKP ini";
+    setupChange("admin", approved, { data: null, error: { message } });
+    expect(await changeCampaignClaimActivityAction(uuid, activityId)).toEqual({ error: message });
   });
 });

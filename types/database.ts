@@ -124,6 +124,20 @@ export type CampaignDepotChangeRow = {
   created_at: string;
 };
 
+/**
+ * Catatan "Ubah Aktivitas" oleh admin (migrasi 106). Nama aktivitas saat itu,
+ * bukan id; before_name kosong = aktivitas belum ditentukan. Hanya ditulis
+ * fungsi change_campaign_claim_activity.
+ */
+export type CampaignClaimActivityChangeRow = {
+  id: string;
+  campaign_id: string;
+  actor_id: string | null;
+  before_name: string | null;
+  after_name: string;
+  created_at: string;
+};
+
 export type MasterBudgetRow = {
   id: string;
   promotion_category_id: string;
@@ -1071,6 +1085,27 @@ export type Database = {
           },
           {
             foreignKeyName: "campaign_depot_changes_actor_id_fkey";
+            columns: ["actor_id"];
+            isOneToOne: false;
+            referencedRelation: "users";
+            referencedColumns: ["id"];
+          }
+        ];
+      };
+      campaign_claim_activity_changes: {
+        Row: CampaignClaimActivityChangeRow;
+        Insert: never;
+        Update: never;
+        Relationships: [
+          {
+            foreignKeyName: "campaign_claim_activity_changes_campaign_id_fkey";
+            columns: ["campaign_id"];
+            isOneToOne: false;
+            referencedRelation: "campaigns";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "campaign_claim_activity_changes_actor_id_fkey";
             columns: ["actor_id"];
             isOneToOne: false;
             referencedRelation: "users";
@@ -2133,6 +2168,10 @@ export type Database = {
       change_campaign_depots: {
         Args: { p_campaign_id: string; p_depot_ids: string[] };
         Returns: boolean;
+      };
+      change_campaign_claim_activity: {
+        Args: { p_campaign_id: string; p_claim_activity_id: string };
+        Returns: { changed: boolean; children_changed: number; children_skipped: number };
       };
       increment_skp_counter: {
         Args: { p_year: number; p_month: number };
