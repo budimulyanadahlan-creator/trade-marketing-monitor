@@ -34,6 +34,11 @@ import {
 import { isNationalRegionName, nationalFormError } from "@/lib/national-skp";
 import { DepotCheckboxList } from "./depot-checkbox-list";
 import { depotOptionsForCampaign, mergeDepotForm, type DepotListRow } from "@/lib/distributor-depots";
+import {
+  CLAIM_ACTIVITY_REQUIRED_ERROR,
+  resolveClaimActivity,
+  type ClaimActivityOptions,
+} from "@/lib/claim-activities";
 import type { CampaignFileRow } from "@/types/database";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -48,6 +53,7 @@ interface FormData {
   // Step 2
   channel_id: string;
   promotion_category_id: string;
+  claim_activity_id: string;
   action_approval_id: string;
   vendor_id: string;
   distributor_id: string;
@@ -100,6 +106,12 @@ interface CampaignFormModalProps {
    * disembunyikan dan depo tidak dikirim, supaya tidak terhapus tanpa terlihat.
    */
   attachedDepots?: DepotListRow[] | null;
+  /**
+   * Pilihan Aktivitas Klaim per kategori promosi. Tidak diisi = pilihan tidak
+   * diketahui: isian disembunyikan dan aktivitas tidak dikirim (database tetap
+   * menjaga kecocokannya dengan kategori).
+   */
+  claimActivityOptions?: ClaimActivityOptions;
   masterBudgets?: MasterBudgetInfo[];
   /** When set, region dropdown is locked to this single region (Sales dept users). */
   lockedRegionId?: string | null;
@@ -346,6 +358,7 @@ function Step2({
   distributors,
   depots,
   attachedDepots,
+  claimActivityOptions,
   distributorRequired,
 }: {
   data: FormData;
@@ -358,6 +371,8 @@ function Step2({
   /** undefined = isian Depo disembunyikan. */
   depots: DepotListRow[] | undefined;
   attachedDepots: DepotListRow[];
+  /** undefined = isian Aktivitas Klaim disembunyikan. */
+  claimActivityOptions: ClaimActivityOptions | undefined;
   /** Sales / Trade Marketing: Distributor wajib (SKP tanpa distributor tidak terlihat distributor). */
   distributorRequired: boolean;
 }) {
@@ -367,6 +382,10 @@ function Step2({
   const showStoreId = selectedCategory
     ? STORE_ID_CATEGORY_CODES.includes(selectedCategory.account_code)
     : false;
+
+  // Isian hanya tampil bila kategorinya punya lebih dari satu aktivitas;
+  // kategori beraktivitas tunggal terisi sendiri.
+  const activityChoices = claimActivityOptions?.[data.promotion_category_id] ?? [];
 
   // AA hanya boleh memotong budget kategori promosi yang sama; AA yang sudah
   // terpasang di campaign tetap ditampilkan agar tidak hilang saat edit.
@@ -383,6 +402,15 @@ function Step2({
     const currentStillValid = matches.some((a) => a.id === data.action_approval_id);
     onChange({
       promotion_category_id: categoryId,
+      ...(claimActivityOptions
+        ? {
+            claim_activity_id: resolveClaimActivity(
+              claimActivityOptions,
+              categoryId,
+              data.claim_activity_id
+            ),
+          }
+        : {}),
       action_approval_id: currentStillValid
         ? data.action_approval_id
         : matches.length === 1
@@ -424,6 +452,31 @@ function Step2({
           ))}
         </Select>
       </div>
+
+      {activityChoices.length > 1 && (
+        <div className="space-y-1.5">
+          <Label htmlFor="c-claim-activity">Aktivitas Klaim *</Label>
+          <Select
+            id="c-claim-activity"
+            value={
+              activityChoices.some((a) => a.id === data.claim_activity_id)
+                ? data.claim_activity_id
+                : ""
+            }
+            onChange={(e) => onChange({ claim_activity_id: e.target.value })}
+            placeholder="— Pilih Aktivitas Klaim —"
+          >
+            {activityChoices.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </Select>
+          <p className="text-xs text-slate-500">
+            Menentukan dokumen yang diminta saat distributor mengajukan klaim.
+          </p>
+        </div>
+      )}
 
       {showStoreId && (
         <div className="space-y-1.5">
@@ -854,10 +907,19 @@ function validateStep1(
 
 function validateStep2(
   data: FormData,
-  departments: { id: string; name: string }[]
+  departments: { id: string; name: string }[],
+  claimActivityOptions: ClaimActivityOptions | undefined
 ): string | null {
   if (!data.channel_id) return "Channel harus dipilih";
   if (!data.promotion_category_id) return "Kategori promosi harus dipilih";
+  // Harus sama dengan aturan server (submitCampaignAction) dan database.
+  if (
+    claimActivityOptions &&
+    (claimActivityOptions[data.promotion_category_id]?.length ?? 0) > 1 &&
+    !resolveClaimActivity(claimActivityOptions, data.promotion_category_id, data.claim_activity_id)
+  ) {
+    return CLAIM_ACTIVITY_REQUIRED_ERROR;
+  }
   if (!data.mechanism.trim()) return "Mekanisme harus diisi";
   // Harus sama dengan aturan server di submitCampaignAction. SKP nasional
   // tidak punya distributor.
@@ -894,6 +956,7 @@ const EMPTY_FORM: FormData = {
   region_id: "",
   channel_id: "",
   promotion_category_id: "",
+  claim_activity_id: "",
   action_approval_id: "",
   vendor_id: "",
   distributor_id: "",
@@ -925,6 +988,7 @@ export function CampaignFormModal({
   distributors,
   depots,
   attachedDepots,
+  claimActivityOptions,
   masterBudgets,
   lockedRegionId,
   canMarkNational = false,
@@ -986,6 +1050,19 @@ export function CampaignFormModal({
   // Mengedit SKP yang depo tersimpannya tidak diketahui: lihat attachedDepots.
   const formDepots = initialData?.id && !attachedDepots ? undefined : depots;
   const depotFields = formDepots ? { depot_ids: formData.depot_ids } : {};
+
+  // Dihitung ulang dari kategori saat dikirim, supaya kategori beraktivitas
+  // tunggal selalu terisi dan pilihan yang tidak lagi cocok tidak ikut terkirim.
+  const claimActivityFields = claimActivityOptions
+    ? {
+        claim_activity_id:
+          resolveClaimActivity(
+            claimActivityOptions,
+            formData.promotion_category_id,
+            formData.claim_activity_id
+          ) || null,
+      }
+    : {};
 
   const patch = useCallback((p: Partial<FormData>) => {
     setFormData((prev) => mergeDepotForm(prev, p));
@@ -1073,6 +1150,7 @@ export function CampaignFormModal({
         start_date: formData.start_date || null,
         end_date: formData.end_date || null,
         ...depotFields,
+        ...claimActivityFields,
         ...nationalFields,
       });
 
@@ -1099,7 +1177,7 @@ export function CampaignFormModal({
   async function handleNext() {
     let err: string | null = null;
     if (step === 1) err = validateStep1(formData, departments, regions);
-    else if (step === 2) err = validateStep2(formData, departments);
+    else if (step === 2) err = validateStep2(formData, departments, claimActivityOptions);
 
     if (err) {
       setError(err);
@@ -1133,7 +1211,7 @@ export function CampaignFormModal({
 
   async function handleSubmit() {
     const step1Error = validateStep1(formData, departments, regions);
-    const step2Error = validateStep2(formData, departments);
+    const step2Error = validateStep2(formData, departments, claimActivityOptions);
     const step3Error = validateStep3(formData, pendingFiles, existingFiles);
     const firstError = step1Error ?? step2Error ?? step3Error;
     if (firstError) {
@@ -1186,6 +1264,7 @@ export function CampaignFormModal({
         start_date: formData.start_date,
         end_date: formData.end_date,
         ...depotFields,
+        ...claimActivityFields,
         ...nationalFields,
       });
 
@@ -1245,6 +1324,7 @@ export function CampaignFormModal({
               distributors={distributors}
               depots={formDepots}
               attachedDepots={attachedDepots ?? []}
+              claimActivityOptions={claimActivityOptions}
               distributorRequired={isDistributorRequiredDepartment(
                 departments.find((d) => d.id === formData.department_id)?.name
               )}

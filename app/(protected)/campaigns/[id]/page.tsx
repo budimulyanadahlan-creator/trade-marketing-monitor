@@ -41,6 +41,11 @@ import {
   type CycleRealization,
 } from "@/lib/claim-flow-route";
 import { CampaignDetailClient, type ChildOwnerOption } from "./campaign-detail-client";
+import {
+  CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityOptionsByCategory,
+  type ClaimActivityCategoryJoin,
+} from "@/lib/claim-activities";
 import type { CampaignRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
 export type ClaimDocumentFile = {
@@ -182,6 +187,7 @@ type CampaignWithJoins = CampaignRow & {
   region: { name: string } | null;
   channel: { name: string } | null;
   promotion_category: { name: string; account_code: string } | null;
+  claim_activity: { name: string } | null;
   action_approval: { name: string } | null;
   vendor: { name: string } | null;
   distributor: { name: string; parent_distributor_id: string | null } | null;
@@ -251,6 +257,7 @@ export default async function CampaignDetailPage({ params }: Props) {
         region:regions(name),
         channel:channels(name),
         promotion_category:promotion_categories(name, account_code),
+        claim_activity:claim_activities(name),
         action_approval:action_approvals(name),
         vendor:vendors(name),
         distributor:distributors(name, parent_distributor_id),
@@ -888,6 +895,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     { data: distributors },
     { data: depots },
     { data: masterBudgets },
+    { data: claimActivityLinks },
   ] = isEditable
     ? await Promise.all([
         supabase.from("departments").select("id, name").order("name"),
@@ -913,8 +921,10 @@ export default async function CampaignDetailPage({ params }: Props) {
           .from("master_budgets")
           .select("id, promotion_category_id, fiscal_year, quarter, total_amount")
           .order("fiscal_year", { ascending: false }),
+        supabase.from("claim_activity_categories").select(CLAIM_ACTIVITY_OPTIONS_SELECT),
       ])
     : [
+        { data: [] },
         { data: [] },
         { data: [] },
         { data: [] },
@@ -972,6 +982,14 @@ export default async function CampaignDetailPage({ params }: Props) {
       distributors={distributors ?? []}
       depots={depots}
       masterBudgets={masterBudgets ?? []}
+      // Gagal baca: isian Aktivitas Klaim disembunyikan, database tetap menjaga.
+      claimActivityOptions={
+        claimActivityLinks
+          ? claimActivityOptionsByCategory(
+              claimActivityLinks as unknown as ClaimActivityCategoryJoin[]
+            )
+          : undefined
+      }
     />
   );
 }

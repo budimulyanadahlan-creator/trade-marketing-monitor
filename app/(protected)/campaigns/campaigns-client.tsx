@@ -36,6 +36,7 @@ import { getStatusConfig, statusConfig } from "@/lib/campaign-status";
 import { Select } from "@/components/ui/select";
 import { BudgetProgress } from "@/components/budget-progress";
 import { CampaignFormModal } from "./campaign-form-modal";
+import type { ClaimActivityOptions } from "@/lib/claim-activities";
 import { createDistributorReceiptAction, deleteCampaignAdminAction, getCampaignEditDataAction } from "@/app/actions/campaigns";
 import {
   SPECIAL_UPLOADER_WORKLIST_PRIORITY_LABELS,
@@ -70,6 +71,8 @@ interface Props {
   depots: DepotListRow[];
   /** Depo yang dipilih tiap SKP; SKP tanpa depo tidak punya entri. */
   depotsByCampaignId?: DepotsByCampaign;
+  /** Pilihan Aktivitas Klaim per kategori untuk form SKP; undefined = gagal dibaca. */
+  claimActivityOptions?: ClaimActivityOptions;
   masterBudgets: { id: string; promotion_category_id: string; fiscal_year: number; quarter: number; total_amount: number }[];
   lockedRegionId?: string | null;
   /** Admin only: daftar sedang difilter `?distributor=none` (SKP tanpa distributor). */
@@ -128,6 +131,7 @@ export function CampaignsClient({
   distributors,
   depots,
   depotsByCampaignId = {},
+  claimActivityOptions,
   masterBudgets,
   lockedRegionId,
   noDistributorOnly = false,
@@ -190,7 +194,7 @@ export function CampaignsClient({
   // checklist readiness: only the roles that actually act on claim_submitted
   // items (per PRD, manager only monitors read-only at the detail page).
   const canSeeClaimVerificationProgress = ["finance", "admin", "superadmin"].includes(userRole);
-  const masterData = { departments, brands, regions, channels, categories, actionApprovals, vendors, distributors, depots, masterBudgets, lockedRegionId };
+  const masterData = { departments, brands, regions, channels, categories, actionApprovals, vendors, distributors, depots, claimActivityOptions, masterBudgets, lockedRegionId };
 
   function isChecklistReady(campaignId: string): boolean {
     const status = checklistStatusByCampaignId[campaignId];
@@ -835,6 +839,7 @@ export function CampaignsClient({
           region_id: editingCampaign.region_id,
           channel_id: editingCampaign.channel_id ?? "",
           promotion_category_id: editingCampaign.promotion_category_id ?? "",
+          claim_activity_id: editingCampaign.claim_activity_id ?? "",
           action_approval_id: editingCampaign.action_approval_id ?? "",
           vendor_id: editingCampaign.vendor_id ?? "",
           distributor_id: editingCampaign.distributor_id ?? "",

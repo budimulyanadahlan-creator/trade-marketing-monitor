@@ -8,6 +8,11 @@ import { distributorCampaignAccess } from "@/lib/distributor-campaign-guard";
 import { CAMPAIGN_LIST_DEPOTS_SELECT, depotsByCampaign } from "@/lib/distributor-depots";
 import { isCampaignWithoutDistributor } from "@/lib/campaign-distributor-required";
 import {
+  CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityOptionsByCategory,
+  type ClaimActivityCategoryJoin,
+} from "@/lib/claim-activities";
+import {
   computeSpecialUploaderWorklist,
   sortBySpecialUploaderWorklist,
   specialUploaderWorklistLabel,
@@ -75,6 +80,7 @@ export default async function CampaignsPage({
       .from("master_budgets")
       .select("id, promotion_category_id, fiscal_year, quarter, total_amount")
       .order("fiscal_year", { ascending: false }),
+    supabase.from("claim_activity_categories").select(CLAIM_ACTIVITY_OPTIONS_SELECT),
   ]);
 
   // Depo per SKP untuk daftar: RLS mengikuti hak baca SKP (migrasi 099).
@@ -498,6 +504,7 @@ export default async function CampaignsPage({
     { data: distributors },
     { data: depots },
     { data: masterBudgets },
+    { data: claimActivityLinks },
   ] = await masterDataPromise;
 
   // Gagal baca: depo dan filternya tidak tampil, daripada hasil filter yang
@@ -534,6 +541,14 @@ export default async function CampaignsPage({
       depots={depots}
       depotsByCampaignId={campaignDepotsError ? {} : depotsByCampaign(campaignDepots)}
       masterBudgets={masterBudgets ?? []}
+      // Gagal baca: isian Aktivitas Klaim disembunyikan, database tetap menjaga.
+      claimActivityOptions={
+        claimActivityLinks
+          ? claimActivityOptionsByCategory(
+              claimActivityLinks as unknown as ClaimActivityCategoryJoin[]
+            )
+          : undefined
+      }
       lockedRegionId={lockedRegionId}
       receiptedCampaignIds={receiptedCampaignIds}
       readOnlyCampaignIds={readOnlyCampaignIds}

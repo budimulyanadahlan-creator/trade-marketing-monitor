@@ -801,3 +801,94 @@ describe("changeCampaignDepotsAction", () => {
     expect(await changeCampaignDepotsAction(uuid, [depotId])).toEqual({ error: message });
   });
 });
+
+// -------------------------------------------------------
+// Aktivitas Klaim (Aktivitas Klaim Fase 3)
+// -------------------------------------------------------
+
+describe("Aktivitas Klaim di form SKP", () => {
+  const rafaksi = "22222222-2222-4222-8222-222222222222";
+  const addDiscount = "33333333-3333-4333-8333-333333333333";
+  const other = "44444444-4444-4444-8444-444444444444";
+  const activity = (id: string, name: string, sort_order: number) => ({
+    promotion_category_id: uuid,
+    activity: { id, name, sort_order, is_active: true },
+  });
+
+  function setup(links: unknown[] = [activity(addDiscount, "Add. Discount", 1), activity(rafaksi, "Rafaksi", 2)]) {
+    const captured: { payload?: Record<string, unknown> } = {};
+    const rpc = makeSaveRpc(captured);
+    const mockClient = {
+      rpc,
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: "user-1" } } }) },
+      from: vi.fn().mockImplementation((table: string) => {
+        if (table === "users")
+          return makeQueryChain({ role: "user", is_active: true, department_id: null, region_id: null });
+        if (table === "departments") return makeQueryChain({ name: "Marketing" });
+        if (table === "campaign_files") return makeFileCountChain(1);
+        if (table === "campaigns") return makeOwnedChain();
+        if (table === "approval_history")
+          return { insert: vi.fn().mockResolvedValue({ error: null }) };
+        if (table === "claim_activity_categories")
+          return {
+            select: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockResolvedValue({ data: links, error: null }),
+          };
+        return {};
+      }),
+    };
+    (createClient as ReturnType<typeof vi.fn>).mockResolvedValue(mockClient);
+    return { captured, rpc };
+  }
+
+  const submitWith = (claim_activity_id: string | null) =>
+    submitCampaignAction(
+      baseSubmitData({ claim_activity_id }) as Parameters<typeof submitCampaignAction>[0]
+    );
+
+  it("Simpan Draft menyimpan aktivitas yang dipilih, dan boleh kosong", async () => {
+    const { captured } = setup();
+    const draft = { name: "Draft", department_id: uuid, brand_id: uuid, region_id: uuid };
+
+    expect((await saveDraftCampaignAction({ ...draft, claim_activity_id: rafaksi })).error).toBeUndefined();
+    expect(captured.payload).toMatchObject({ claim_activity_id: rafaksi });
+
+    expect((await saveDraftCampaignAction({ ...draft, claim_activity_id: null })).error).toBeUndefined();
+    expect(captured.payload).toMatchObject({ claim_activity_id: null });
+  });
+
+  it("form yang tidak mengirim aktivitas tidak menyentuh aktivitas tersimpan", async () => {
+    const { captured } = setup();
+    await saveDraftCampaignAction({ name: "Draft", department_id: uuid, brand_id: uuid, region_id: uuid });
+    expect(captured.payload).not.toHaveProperty("claim_activity_id");
+
+    expect((await submitCampaignAction(baseSubmitData() as Parameters<typeof submitCampaignAction>[0])).error).toBeUndefined();
+    expect(captured.payload).not.toHaveProperty("claim_activity_id");
+  });
+
+  it("Ajukan ditolak bila kategori punya beberapa aktivitas dan belum dipilih", async () => {
+    const { rpc } = setup();
+    expect((await submitWith(null)).error).toBe("Aktivitas Klaim harus dipilih");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("Ajukan ditolak bila aktivitas bukan pilihan kategorinya", async () => {
+    const { rpc } = setup();
+    expect((await submitWith(other)).error).toBe(
+      "Aktivitas Klaim tidak termasuk pilihan kategori promosi SKP ini"
+    );
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("Ajukan menyimpan aktivitas yang dipilih", async () => {
+    const { captured } = setup();
+    expect((await submitWith(rafaksi)).error).toBeUndefined();
+    expect(captured.payload).toMatchObject({ claim_activity_id: rafaksi, status: "submitted" });
+  });
+
+  it("kategori tanpa aktivitas tetap bisa diajukan tanpa aktivitas", async () => {
+    const { captured } = setup([]);
+    expect((await submitWith(null)).error).toBeUndefined();
+    expect(captured.payload).toMatchObject({ claim_activity_id: null });
+  });
+});

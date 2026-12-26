@@ -186,6 +186,11 @@ export type CampaignRow = {
   region_id: string;
   channel_id: string | null;
   promotion_category_id: string | null;
+  /**
+   * Aktivitas Klaim (migrasi 105): harus termasuk pilihan kategorinya; kategori
+   * beraktivitas tunggal diisi database. Null = belum dipilih / kategori tanpa aktivitas.
+   */
+  claim_activity_id: string | null;
   vendor_id: string | null;
   distributor_id: string | null;
   store_id: string | null;
@@ -915,8 +920,9 @@ export type Database = {
       };
       campaigns: {
         Row: CampaignRow;
-        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "pre_pusat_status" | "pusat_return_note" | "claim_invoice_realization_id" | "claim_cycle_started_at" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by"> & {
+        Insert: Omit<CampaignRow, "id" | "created_at" | "updated_at" | "actual_spent" | "submitted_at" | "skp_number" | "aa_reference_number" | "claim_amount" | "claim_submitted_at" | "claim_submitted_by" | "pre_pusat_status" | "pusat_return_note" | "claim_invoice_realization_id" | "claim_cycle_started_at" | "paid_at" | "paid_note" | "is_national" | "parent_campaign_id" | "claim_owner_id" | "child_seq" | "claim_deadline" | "national_closed_at" | "national_closed_by" | "claim_activity_id"> & {
           id?: string;
+          claim_activity_id?: string | null;
           claim_deadline?: string | null;
           national_closed_at?: string | null;
           national_closed_by?: string | null;
@@ -984,6 +990,13 @@ export type Database = {
             columns: ["promotion_category_id"];
             isOneToOne: false;
             referencedRelation: "promotion_categories";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "campaigns_claim_activity_id_fkey";
+            columns: ["claim_activity_id"];
+            isOneToOne: false;
+            referencedRelation: "claim_activities";
             referencedColumns: ["id"];
           },
           {

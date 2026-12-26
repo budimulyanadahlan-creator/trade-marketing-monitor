@@ -20,6 +20,12 @@ import {
   type DepotListRow,
 } from "@/lib/distributor-depots";
 import { canEditCampaignDraft, NOT_EDITOR_ERROR } from "@/lib/campaign-edit-access";
+import {
+  CLAIM_ACTIVITY_OPTIONS_SELECT,
+  claimActivityError,
+  claimActivityOptionsByCategory,
+  type ClaimActivityCategoryJoin,
+} from "@/lib/claim-activities";
 
 // Budget SKP asli terkecil di sistem (per Agustus 2026) adalah ~Rp168.000 —
 // threshold ini jauh di bawahnya sehingga tidak menolak SKP sah manapun,
@@ -134,6 +140,14 @@ async function saveCampaignForm(
 
 const depotIdsSchema = z.array(z.string().uuid("Depo tidak valid")).optional();
 
+// Tidak dikirim (undefined) = aktivitas tersimpan tidak disentuh; trigger
+// campaigns_claim_activity_guard (migrasi 105) tetap menjaga kecocokannya.
+const claimActivityIdSchema = z.string().uuid("Aktivitas Klaim tidak valid").optional().nullable();
+
+function claimActivityColumn(claimActivityId: string | null | undefined) {
+  return claimActivityId === undefined ? {} : { claim_activity_id: claimActivityId };
+}
+
 // ============================================================
 // SAVE DRAFT
 // ============================================================
@@ -160,6 +174,7 @@ const draftSchema = z.object({
   is_national: z.boolean().optional().nullable(),
   claim_deadline: z.string().optional().nullable(),
   depot_ids: depotIdsSchema,
+  claim_activity_id: claimActivityIdSchema,
 });
 
 export type SaveDraftResult = { error?: string; campaignId?: string };
@@ -200,6 +215,7 @@ export async function saveDraftCampaignAction(
       start_date: fields.start_date ?? null,
       end_date: fields.end_date ?? null,
       status: "draft" as CampaignStatus,
+      ...claimActivityColumn(fields.claim_activity_id),
       // SKP nasional: tanpa distributor, batas klaim opsional (Fase 9).
       ...national.columns,
     };
@@ -245,6 +261,7 @@ const submitSchema = z.object({
   is_national: z.boolean().optional().nullable(),
   claim_deadline: z.string().optional().nullable(),
   depot_ids: depotIdsSchema,
+  claim_activity_id: claimActivityIdSchema,
 });
 
 export type SubmitCampaignResult = { error?: string; success?: boolean };
@@ -282,6 +299,22 @@ export async function submitCampaignAction(
       ? null
       : distributorRequiredError(campaignDept?.name, fields.distributor_id);
     if (distributorError) return { error: distributorError };
+
+    // Aktivitas Klaim wajib dipilih bila kategorinya punya lebih dari satu.
+    if (fields.claim_activity_id !== undefined) {
+      const { data: links, error: linksError } = await supabase
+        .from("claim_activity_categories")
+        .select(CLAIM_ACTIVITY_OPTIONS_SELECT)
+        .eq("promotion_category_id", fields.promotion_category_id);
+      if (linksError) return { error: linksError.message };
+      const choices = claimActivityOptionsByCategory(
+        (links ?? []) as unknown as ClaimActivityCategoryJoin[]
+      )[fields.promotion_category_id];
+      const activityError = claimActivityError(choices, fields.claim_activity_id, {
+        submitting: true,
+      });
+      if (activityError) return { error: activityError };
+    }
 
     // Validate that at least one file has been uploaded for this campaign
     const { count: fileCount, error: fileCountError } = await supabase
@@ -329,6 +362,7 @@ export async function submitCampaignAction(
         end_date: fields.end_date,
         // submitted_at diisi database.
         status: "submitted" as CampaignStatus,
+        ...claimActivityColumn(fields.claim_activity_id),
         ...national.columns,
       },
       fields.depot_ids

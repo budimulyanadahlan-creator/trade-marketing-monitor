@@ -112,6 +112,7 @@ import {
 import { formatAuditTimestamp } from "@/lib/posm";
 import { DepotCheckboxList } from "../depot-checkbox-list";
 import { CampaignFormModal } from "../campaign-form-modal";
+import type { ClaimActivityOptions } from "@/lib/claim-activities";
 import type {
   CampaignRow,
   CampaignDepotChangeRow,
@@ -152,6 +153,7 @@ type CampaignWithJoins = CampaignRow & {
   region: { name: string } | null;
   channel: { name: string } | null;
   promotion_category: { name: string; account_code: string } | null;
+  claim_activity?: { name: string } | null;
   action_approval: { name: string } | null;
   vendor: { name: string } | null;
   distributor: { name: string; parent_distributor_id?: string | null } | null;
@@ -283,6 +285,8 @@ interface Props {
   distributors: { id: string; name: string }[];
   depots: DepotListRow[];
   masterBudgets: { id: string; promotion_category_id: string; fiscal_year: number; quarter: number; total_amount: number }[];
+  /** Pilihan Aktivitas Klaim per kategori untuk form edit; undefined = tidak diketahui. */
+  claimActivityOptions?: ClaimActivityOptions;
 }
 
 function DetailRow({ label, value }: { label: string; value: React.ReactNode }) {
@@ -3594,6 +3598,7 @@ export function CampaignDetailClient({
   distributors,
   depots,
   masterBudgets,
+  claimActivityOptions,
 }: Props) {
   const router = useRouter();
   const [editOpen, setEditOpen] = useState(false);
@@ -3885,6 +3890,7 @@ export function CampaignDetailClient({
     region_id: campaign.region_id,
     channel_id: campaign.channel_id ?? "",
     promotion_category_id: campaign.promotion_category_id ?? "",
+    claim_activity_id: campaign.claim_activity_id ?? "",
     action_approval_id: campaign.action_approval_id ?? "",
     vendor_id: campaign.vendor_id ?? "",
     distributor_id: campaign.distributor_id ?? "",
@@ -4509,6 +4515,7 @@ export function CampaignDetailClient({
                 : null
             }
           />
+          <DetailRow label="Aktivitas Klaim" value={campaign.claim_activity?.name} />
           <DetailRow label="AA" value={campaign.action_approval?.name} />
           <DetailRow label="Vendor" value={campaign.vendor?.name} />
           <DetailRow
@@ -4978,6 +4985,7 @@ export function CampaignDetailClient({
           distributors={distributors}
           depots={depots}
           attachedDepots={attachedDepots}
+          claimActivityOptions={claimActivityOptions}
           masterBudgets={masterBudgets}
           canMarkNational={isAdminOrSuperadmin}
         />
