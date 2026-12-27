@@ -244,3 +244,42 @@ describe("saveClaimDocumentTypeAction — pengunggah khusus", () => {
     expect(m.uploaderInsert).not.toHaveBeenCalled();
   });
 });
+
+describe("saveClaimDocumentTypeAction — boleh dilengkapi Pusat (Aktivitas Klaim Fase 9)", () => {
+  const recap = { id: DOC, name: "Recap Sell In/Sell Out", sort_order: "6" };
+
+  it("menyimpan tanda saat dicentang dan mencabutnya saat tidak", async () => {
+    const on = setupMocks();
+    await saveClaimDocumentTypeAction(
+      {},
+      form({ ...recap, pusat_can_complete_included: "1", pusat_can_complete: "on" })
+    );
+    expect(on.docUpdate).toHaveBeenCalledWith({
+      name: "Recap Sell In/Sell Out",
+      sort_order: 6,
+      pusat_can_complete: true,
+    });
+
+    const off = setupMocks();
+    await saveClaimDocumentTypeAction({}, form({ ...recap, pusat_can_complete_included: "1" }));
+    expect(off.docUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ pusat_can_complete: false })
+    );
+  });
+
+  it("form tanpa field-nya tidak menyentuh tanda", async () => {
+    const m = setupMocks();
+    await saveClaimDocumentTypeAction({}, form(recap));
+    expect(m.docUpdate).toHaveBeenCalledWith({ name: "Recap Sell In/Sell Out", sort_order: 6 });
+  });
+
+  it("selain admin ditolak", async () => {
+    const m = setupMocks({ role: "distributor" });
+    const result = await saveClaimDocumentTypeAction(
+      {},
+      form({ ...recap, pusat_can_complete_included: "1", pusat_can_complete: "on" })
+    );
+    expect(result.error).toBeTruthy();
+    expect(m.docUpdate).not.toHaveBeenCalled();
+  });
+});

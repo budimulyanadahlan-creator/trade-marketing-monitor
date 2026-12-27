@@ -37,6 +37,7 @@ import { fetchPusatOfficerIds } from "@/lib/claim-flow-route-data";
 import {
   claimFlowRoute,
   claimInvoiceDraft,
+  mayPusatCompleteDocument,
   type ClaimInvoiceDraft,
   type CycleRealization,
 } from "@/lib/claim-flow-route";
@@ -55,7 +56,7 @@ import {
   documentTypesOutsideList,
   isClaimAtFinance,
 } from "@/lib/claim-document-list";
-import type { CampaignRow, CampaignClaimActivityChangeRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
+import type { CampaignRow, CampaignClaimActivityChangeRow, CampaignDepotChangeRow, CampaignFileRow, ApprovalHistoryRow, RealizationRow, DistributorReceiptRow, ClaimDocumentTypeRow, ClaimEventRow, ClaimItemStatus, UserRole, CampaignStatus, DistributorScope } from "@/types/database";
 
 export type ClaimDocumentFile = {
   id: string;
@@ -94,6 +95,11 @@ export type ClaimDocument = {
    * khusus efektif pada SKP ini ("terkunci"), dilihat dari akun yang login.
    */
   specialUpload?: SpecialDocumentAccess;
+  /**
+   * Aktivitas Klaim Fase 9: akun yang login petugas Pusat SKP ini dan boleh
+   * melengkapi dokumen cabang ini. Jendela statusnya: pusatCompletionOpen.
+   */
+  mayPusatComplete?: boolean;
 };
 
 /** File klaim yang jenis dokumennya tidak (lagi) diminta: bagian "Dokumen lain". */
@@ -195,7 +201,7 @@ type NationalChildRaw = {
 
 type CampaignFileWithUploader = CampaignFileRow & {
   uploader: { full_name: string } | null;
-  document_type: { name: string; sort_order: number } | null;
+  document_type: ClaimDocumentTypeInfo | null;
 };
 
 type ApprovalHistoryWithActor =ApprovalHistoryRow & {
@@ -225,10 +231,15 @@ type ClaimItemRow = {
   actor: { full_name: string } | null;
 };
 
+type ClaimDocumentTypeInfo = Pick<
+  ClaimDocumentTypeRow,
+  "name" | "sort_order" | "pusat_can_complete"
+>;
+
 type ClaimDocumentRow = {
   document_type_id: string | null;
   is_required: boolean;
-  claim_document_types: { name: string; sort_order: number } | null;
+  claim_document_types: ClaimDocumentTypeInfo | null;
 };
 
 type ChecklistRow = { document_type_id: string; is_fulfilled: boolean };
@@ -292,7 +303,7 @@ export default async function CampaignDetailPage({ params }: Props) {
       .single(),
     supabase
       .from("campaign_files")
-      .select("*, uploader:uploaded_by(full_name), document_type:claim_document_types(name, sort_order)")
+      .select("*, uploader:uploaded_by(full_name), document_type:claim_document_types(name, sort_order, pusat_can_complete)")
       .eq("campaign_id", id)
       .order("uploaded_at"),
     supabase
@@ -719,14 +730,14 @@ export default async function CampaignDetailPage({ params }: Props) {
     wantsClaimDocuments && claimAtFinance
       ? createAdminClient()
           .from("claim_item_verifications")
-          .select("document_type_id, is_required, claim_document_types(name, sort_order)")
+          .select("document_type_id, is_required, claim_document_types(name, sort_order, pusat_can_complete)")
           .eq("campaign_id", id)
           .eq("item_type", "document")
       : Promise.resolve({ data: [] as unknown as ClaimDocumentRow[] }),
     wantsActivityDocuments
       ? supabase
           .from("claim_activity_documents")
-          .select("document_type_id, is_required, claim_document_types(name, sort_order)")
+          .select("document_type_id, is_required, claim_document_types(name, sort_order, pusat_can_complete)")
           .eq("claim_activity_id", campaign.claim_activity_id!)
       : Promise.resolve({ data: [] as unknown as ClaimDocumentRow[] }),
     wantsActivityChoices
@@ -840,7 +851,7 @@ export default async function CampaignDetailPage({ params }: Props) {
     const files = (filesRaw ?? []) as unknown as CampaignFileWithUploader[];
     const storedRows = (storedDocumentsRaw ?? []) as unknown as ClaimDocumentRow[];
     const activityRows = (activityDocumentsRaw ?? []) as unknown as ClaimDocumentRow[];
-    const documentTypes = new Map<string, { name: string; sort_order: number }>();
+    const documentTypes = new Map<string, ClaimDocumentTypeInfo>();
     for (const row of [...storedRows, ...activityRows]) {
       if (row.document_type_id && row.claim_document_types) {
         documentTypes.set(row.document_type_id, row.claim_document_types);
@@ -921,6 +932,15 @@ export default async function CampaignDetailPage({ params }: Props) {
         files: claimFilesByDocType.get(d.documentTypeId) ?? [],
         verification: verificationByDocType.get(d.documentTypeId) ?? null,
         ...(special.locked ? { specialUpload: special } : {}),
+        ...(specialUploaderReach === null &&
+        mayPusatCompleteDocument({
+          actorId: user.id,
+          officerIds: pusatOfficerIdList,
+          pusatCanComplete: documentTypes.get(d.documentTypeId)?.pusat_can_complete ?? false,
+          locked: special.locked,
+        })
+          ? { mayPusatComplete: true }
+          : {}),
       };
     });
 

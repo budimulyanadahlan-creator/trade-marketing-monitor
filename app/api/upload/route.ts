@@ -8,7 +8,8 @@ import {
   specialDocumentWindowError,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
-import { pusatReviewBranchLockError } from "@/lib/claim-flow-route";
+import { pusatCompletionOpen, pusatReviewBranchLockError } from "@/lib/claim-flow-route";
+import { fetchMayPusatComplete } from "@/lib/claim-flow-route-data";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import { storagePathFromFileUrl } from "@/lib/storage-path";
 import type { CampaignStatus } from "@/types/database";
@@ -208,18 +209,18 @@ export async function DELETE(request: NextRequest) {
     // TERKUNCI milik akun lain (jalan terakhir). Selain itu aturan lama:
     // hanya pengunggahnya sendiri.
     let effectiveUploaderIds: string[] = [];
+    const uploaderCampaign = {
+      distributor_id: campaign?.distributor_id ?? null,
+      distributor_parent_id:
+        (campaign as unknown as { distributor?: { parent_distributor_id: string | null } | null } | null)
+          ?.distributor?.parent_distributor_id ?? null,
+    };
     if (campaign) {
       const appointed = await fetchAppointedUploadersByDocType(adminClient, [
         fileRecord.document_type_id,
       ]);
-      const distributorParent = (
-        campaign as unknown as { distributor?: { parent_distributor_id: string | null } | null }
-      ).distributor;
       effectiveUploaderIds = effectiveSpecialUploaderIds(
-        {
-          distributor_id: campaign.distributor_id ?? null,
-          distributor_parent_id: distributorParent?.parent_distributor_id ?? null,
-        },
+        uploaderCampaign,
         appointed.get(fileRecord.document_type_id) ?? []
       );
     }
@@ -244,8 +245,22 @@ export async function DELETE(request: NextRequest) {
       effectiveUploaderIds.length > 0 &&
       (actorIsAdmin || effectiveUploaderIds.includes(user.id));
 
-    if (usesSpecialWindow) {
-      let itemStatus: string | null = null;
+    // Aktivitas Klaim Fase 9: petugas Pusat menghapus file yang ia tambahkan
+    // sendiri ke dokumen cabang bertanda "boleh dilengkapi Pusat", dengan
+    // jendela status yang sama dengan mengunggahnya.
+    const isPusatCompleter =
+      isOwnFile &&
+      actor.role === "distributor" &&
+      effectiveUploaderIds.length === 0 &&
+      (campaign.status === "pusat_review" || campaign.status === "claim_submitted") &&
+      (await fetchMayPusatComplete(adminClient, {
+        actorId: user.id,
+        documentTypeId: fileRecord.document_type_id,
+        campaign: uploaderCampaign,
+      }));
+
+    let itemStatus: string | null = null;
+    if (usesSpecialWindow || isPusatCompleter) {
       if (campaign.status === "claim_submitted") {
         const { data: item } = await supabase
           .from("claim_item_verifications")
@@ -256,11 +271,14 @@ export async function DELETE(request: NextRequest) {
           .maybeSingle();
         itemStatus = item?.status ?? null;
       }
+    }
+
+    if (usesSpecialWindow) {
       const windowError = specialDocumentWindowError(campaign.status, itemStatus);
       if (windowError) {
         return NextResponse.json({ error: windowError }, { status: 400 });
       }
-    } else {
+    } else if (!(isPusatCompleter && pusatCompletionOpen(campaign.status, itemStatus))) {
       // Selama klaim diajukan, pengunggah harus pemegang klaim.
       const deleteError = claimFileDeleteError(
         actor,

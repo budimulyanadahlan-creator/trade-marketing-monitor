@@ -411,3 +411,73 @@ describe("ClaimChecklistSection — Nilai Invoice (Alur Klaim via Pusat Fase 3)"
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 });
+
+// Aktivitas Klaim Fase 9 — SKP Number dan Recap boleh dilengkapi petugas Pusat.
+describe("ClaimChecklistSection — dokumen yang boleh dilengkapi Pusat", () => {
+  const file = (id: string, uploadedBy: string) => ({
+    id, fileName: `${id}.pdf`, uploadedBy, uploaderName: uploadedBy, uploadedAt: "2026-01-01T00:00:00Z", isLatest: false,
+  });
+  const recap = (
+    status: "pending" | "accepted" | "revision_requested" | null = null,
+    files: ClaimDocument["files"] = []
+  ): ClaimDocument => ({
+    ...doc("recap", files.length > 0),
+    files,
+    mayPusatComplete: true,
+    verification: status
+      ? { id: "item-r", status, note: null, actorName: null, decidedAt: null, revisionRequestedBefore: false }
+      : null,
+  });
+  // Petugas Pusat di SKP anak perusahaan: selebihnya hanya lihat.
+  const forOfficer = (
+    documents: ClaimDocument[],
+    campaignStatus: "ongoing" | "pusat_review" | "claim_submitted" | "claim_verified"
+  ) => (
+    <ClaimChecklistSection
+      campaignId="camp-1"
+      campaignStatus={campaignStatus}
+      userRole="distributor"
+      userId="meriana"
+      documents={documents}
+      claimAmount={null}
+      claimAmountVerification={null}
+      canAct={false}
+    />
+  );
+  const uploads = () => screen.queryAllByRole("button", { name: /Upload/ });
+
+  it("Menunggu Pusat: Upload hanya di dokumen bertanda, dan namanya disebut", () => {
+    render(forOfficer([recap(), doc("kwitansi", false)], "pusat_review"));
+    expect(uploads()).toHaveLength(1);
+    expect(screen.getByText(/Anda dapat melengkapi Dokumen recap/)).toBeTruthy();
+  });
+
+  it("hanya file unggahannya sendiri yang bisa dihapus", () => {
+    render(forOfficer([recap(null, [file("cabang", "cabang-1")])], "pusat_review"));
+    const branchOnly = screen.getAllByRole("button").length;
+    cleanup();
+    render(forOfficer([recap(null, [file("pusat", "meriana")])], "pusat_review"));
+    expect(screen.getAllByRole("button")).toHaveLength(branchOnly + 1);
+  });
+
+  it("di Finance hanya terbuka saat item diminta revisi", () => {
+    render(forOfficer([recap("revision_requested")], "claim_submitted"));
+    expect(uploads()).toHaveLength(1);
+    expect(screen.getByText(/Finance meminta revisi/)).toBeTruthy();
+    cleanup();
+
+    for (const status of ["pending", "accepted"] as const) {
+      render(forOfficer([recap(status)], "claim_submitted"));
+      expect(uploads()).toHaveLength(0);
+      cleanup();
+    }
+  });
+
+  it("tertutup sebelum dikirim ke Pusat dan setelah disetujui Finance", () => {
+    for (const status of ["ongoing", "claim_verified"] as const) {
+      render(forOfficer([recap("revision_requested")], status));
+      expect(uploads()).toHaveLength(0);
+      cleanup();
+    }
+  });
+});

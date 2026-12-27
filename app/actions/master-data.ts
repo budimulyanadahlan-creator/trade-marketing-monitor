@@ -1010,7 +1010,12 @@ export async function saveClaimDocumentTypeAction(
       return { error: parsed.error.issues[0]?.message ?? "Input tidak valid" };
     }
 
-    const { id, ...data } = parsed.data;
+    const { id, ...fields } = parsed.data;
+    // Boleh dilengkapi Pusat (Aktivitas Klaim Fase 9): hanya diubah bila form
+    // membawa field-nya.
+    const data = formData.get("pusat_can_complete_included")
+      ? { ...fields, pusat_can_complete: formData.get("pusat_can_complete") === "on" }
+      : fields;
 
     // Pengunggah khusus (plans/prd-pengunggah-khusus-dokumen-klaim.md): hanya
     // disinkronkan bila form membawa field-nya. Divalidasi sebelum ada yang

@@ -9,6 +9,7 @@ import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders
 import {
   PUSAT_DOCUMENT_TYPE_NAME,
   isPusatDocumentTypeName,
+  mayPusatCompleteDocument,
   missingRequiredDocuments,
   pusatOfficerIds,
   pusatRouteOutcomeRecipientIds,
@@ -68,6 +69,30 @@ export async function fetchPusatOfficerIds(
 ): Promise<string[]> {
   if (!campaign.distributor_id) return [];
   return pusatOfficerIds(campaign, await fetchPusatAppointedUploaders(admin));
+}
+
+/**
+ * Akun ini petugas Pusat yang boleh melengkapi jenis dokumen cabang ini
+ * (mayPusatCompleteDocument). Hanya untuk dokumen yang TIDAK terkunci pada SKP
+ * itu; jendela statusnya diperiksa pemanggil (pusatCompletionOpen).
+ */
+export async function fetchMayPusatComplete(
+  admin: Admin,
+  opts: { actorId: string; documentTypeId: string; campaign: SpecialUploaderCampaign }
+): Promise<boolean> {
+  const { data, error } = await admin
+    .from("claim_document_types")
+    .select("pusat_can_complete")
+    .eq("id", opts.documentTypeId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!data?.pusat_can_complete) return false;
+  return mayPusatCompleteDocument({
+    actorId: opts.actorId,
+    officerIds: await fetchPusatOfficerIds(admin, opts.campaign),
+    pusatCanComplete: true,
+    locked: false,
+  });
 }
 
 /**

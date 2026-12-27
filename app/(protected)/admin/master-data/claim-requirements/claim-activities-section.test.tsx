@@ -8,7 +8,13 @@ vi.mock("@/app/actions/master-data", () => ({ saveClaimActivityDocumentsAction: 
 import { ClaimActivitiesSection } from "./claim-activities-section";
 
 const at = "2026-12-26T00:00:00Z";
-const doc = (id: string, name: string, sort_order: number) => ({ id, name, sort_order, created_at: at });
+const doc = (id: string, name: string, sort_order: number) => ({
+  id,
+  name,
+  sort_order,
+  pusat_can_complete: false,
+  created_at: at,
+});
 const cat = (id: string, name: string) =>
   ({ id, name, type: "TP" as const, account_code: "x", is_active: true, created_at: at });
 

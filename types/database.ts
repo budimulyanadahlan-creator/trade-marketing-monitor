@@ -306,6 +306,8 @@ export type ClaimDocumentTypeRow = {
   id: string;
   name: string;
   sort_order: number;
+  /** Petugas Pusat boleh melengkapi dokumen cabang ini (migrasi 110). */
+  pusat_can_complete: boolean;
   created_at: string;
 };
 
@@ -1226,7 +1228,13 @@ export type Database = {
       };
       claim_document_types: {
         Row: ClaimDocumentTypeRow;
-        Insert: { id?: string; name: string; sort_order: number; created_at?: string };
+        Insert: {
+          id?: string;
+          name: string;
+          sort_order: number;
+          pusat_can_complete?: boolean;
+          created_at?: string;
+        };
         Update: Partial<Omit<ClaimDocumentTypeRow, "id" | "created_at">>;
         Relationships: [];
       };

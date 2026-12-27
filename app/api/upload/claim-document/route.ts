@@ -15,7 +15,8 @@ import {
   specialUploaderReachError,
 } from "@/lib/claim-document-uploaders";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
-import { pusatReviewBranchLockError } from "@/lib/claim-flow-route";
+import { pusatCompletionOpen, pusatReviewBranchLockError } from "@/lib/claim-flow-route";
+import { fetchMayPusatComplete } from "@/lib/claim-flow-route-data";
 import { nationalParentActivityError } from "@/lib/national-skp";
 import { UPLOAD_MAX_LABEL, UPLOAD_MAX_SIZE } from "@/lib/upload-limits";
 import type { CampaignStatus } from "@/types/database";
@@ -40,6 +41,10 @@ const DISTRIBUTOR_ONLY_ERROR = "Hanya distributor yang dapat mengupload dokumen 
 // Fase 4: untuk item terkunci, jendela statusnya Disetujui / Berjalan, dan
 // Klaim Diajukan selama item verifikasinya belum Accept (migrasi 085). Item
 // tidak terkunci tetap memakai aturan lama (pemegang klaim, saat revisi).
+//
+// Aktivitas Klaim Fase 9: jenis dokumen bertanda "boleh dilengkapi Pusat" juga
+// terbuka bagi petugas Pusat efektif SKP itu selama Menunggu Pusat, dan saat
+// itemnya diminta revisi (policy migrasi 110).
 export async function POST(request: NextRequest) {
   const supabase = await createClient();
 
@@ -130,6 +135,21 @@ export async function POST(request: NextRequest) {
     appointed.get(documentTypeId) ?? []
   );
 
+  // Hanya dicari pada status yang bisa membukanya; di status lain petugas
+  // Pusat mengikuti aturan akses biasa.
+  const isPusatCompleter =
+    profile.role === "distributor" &&
+    effectiveUploaderIds.length === 0 &&
+    (campaign.status === "pusat_review" || campaign.status === "claim_submitted") &&
+    (await fetchMayPusatComplete(adminClient, {
+      actorId: user.id,
+      documentTypeId,
+      campaign: {
+        distributor_id: campaign.distributor_id ?? null,
+        distributor_parent_id: distributorParentId,
+      },
+    }));
+
   // Akses SKP. Aturan biasa: harus boleh bertindak. Pengunggah Khusus Fase 3:
   // pengunggah khusus efektif dokumen INI juga menjangkau SKP yang hanya bisa
   // ia lihat (anak perusahaan, klaim turunan milik akun lain) — untuk dokumen
@@ -152,7 +172,7 @@ export async function POST(request: NextRequest) {
     }
   );
   const isSpecialUploader = !isAdmin && effectiveUploaderIds.includes(user.id);
-  const accessError = isSpecialUploader
+  const accessError = isSpecialUploader || isPusatCompleter
     ? specialUploaderReachError(denial, {
         parent_campaign_id: campaign.parent_campaign_id ?? null,
         status: campaign.status,
@@ -208,6 +228,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: windowError }, { status: 400 });
     }
     isRevisionUpload = isClaimSubmitted && itemStatus === "revision_requested";
+  } else if (isPusatCompleter && pusatCompletionOpen(campaign.status, null)) {
+    // Menunggu Pusat: petugas Pusat melengkapi dokumen cabang yang bertanda.
   } else if (!EDITABLE_STATUSES.includes(campaign.status as CampaignStatus) && !isClaimSubmitted) {
     return NextResponse.json(
       {
@@ -221,11 +243,14 @@ export async function POST(request: NextRequest) {
     );
   } else if (isClaimSubmitted) {
     isRevisionUpload = true;
-    // Fase 9: upload revisi hanya untuk pemegang klaim.
-    const holderError = claimHolderActionError(
-      { id: user.id, role: profile.role },
-      { status: campaign.status, claim_submitted_by: campaign.claim_submitted_by ?? null }
-    );
+    // Fase 9: upload revisi hanya untuk pemegang klaim — dan petugas Pusat
+    // untuk dokumen yang boleh ia lengkapi.
+    const holderError = isPusatCompleter
+      ? null
+      : claimHolderActionError(
+          { id: user.id, role: profile.role },
+          { status: campaign.status, claim_submitted_by: campaign.claim_submitted_by ?? null }
+        );
     if (holderError) {
       return NextResponse.json({ error: holderError }, { status: 403 });
     }

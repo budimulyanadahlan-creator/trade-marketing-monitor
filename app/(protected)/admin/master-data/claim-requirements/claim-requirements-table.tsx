@@ -163,6 +163,25 @@ function DocumentTypeDialog({
             )}
           </div>
 
+          <div className="space-y-1.5">
+            <Label>Dokumen cabang</Label>
+            <input type="hidden" name="pusat_can_complete_included" value="1" />
+            <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-white/8 px-3 py-2 transition-colors hover:bg-white/4">
+              <input
+                type="checkbox"
+                name="pusat_can_complete"
+                defaultChecked={docType?.pusat_can_complete ?? false}
+                disabled={isPending}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-800 accent-emerald-500"
+              />
+              <span className="text-sm text-slate-200">Boleh dilengkapi Pusat</span>
+            </label>
+            <p className="text-xs text-slate-400">
+              Petugas Pusat boleh menambah file selama klaim Menunggu Pusat dan saat Finance meminta
+              revisi. Tidak berpengaruh bila dokumen ini punya pengunggah khusus.
+            </p>
+          </div>
+
           <DialogFooter className="pt-2">
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={isPending}>
               Batal
@@ -297,6 +316,7 @@ export function ClaimRequirementsTable({
                 <TableHead className="w-16">Urutan</TableHead>
                 <TableHead>Nama Dokumen</TableHead>
                 <TableHead>Pengunggah khusus</TableHead>
+                <TableHead>Dilengkapi Pusat</TableHead>
                 <TableHead className="text-right">Aksi</TableHead>
               </TableRow>
             </TableHeader>
@@ -333,6 +353,13 @@ export function ClaimRequirementsTable({
                         </div>
                       )}
                     </TableCell>
+                    <TableCell className="text-sm">
+                      {dt.pusat_can_complete ? (
+                        <span className="text-slate-200">Boleh</span>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
+                    </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-2">
                         <DocumentTypeDialog
@@ -355,7 +382,7 @@ export function ClaimRequirementsTable({
                 })
               ) : (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-center py-12 text-slate-500">
+                  <TableCell colSpan={5} className="text-center py-12 text-slate-500">
                     Belum ada tipe dokumen. Tambah dokumen pertama Anda.
                   </TableCell>
                 </TableRow>

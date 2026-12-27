@@ -1,5 +1,5 @@
 -- Tes Pengunggah Khusus Dokumen Klaim Fase 4 (migrasi 085). Jalankan di SQL
--- editor Supabase SETELAH migrasi 085. Semua perubahan di-rollback; gagal =
+-- editor Supabase SETELAH migrasi 085 dan 110. Semua perubahan di-rollback; gagal =
 -- exception "GAGAL: ...", sukses = notice "SEMUA LOLOS".
 --
 -- Menguji jendela status item terkunci sesudah klaim diajukan (skenario yang
@@ -74,6 +74,8 @@ begin
 
   -- Keadaan bersih untuk dua jenis dokumen uji, lalu tunjuk akun Pusat induk.
   delete from public.claim_document_type_uploaders where document_type_id in (v_doc, v_doc2);
+  -- 110: akun uji bisa jadi petugas Pusat; dokumen kedua harus dokumen cabang biasa.
+  update public.claim_document_types set pusat_can_complete = false where id = v_doc2;
   delete from public.distributor_claim_checklists
    where campaign_id = v_anak and document_type_id in (v_doc, v_doc2);
   delete from public.campaign_files

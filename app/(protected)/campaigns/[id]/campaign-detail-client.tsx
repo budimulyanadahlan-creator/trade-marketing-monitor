@@ -81,6 +81,7 @@ import {
   claimInvoiceOwner,
   isPusatRouteClaim,
   missingRequiredDocuments,
+  pusatCompletionOpen,
   pusatDocumentsMissingMessage,
   todayInJakarta,
   type ClaimInvoiceOwner,
@@ -1375,6 +1376,8 @@ export function ClaimChecklistSection({
   );
   const acceptedCount = verifiableItems.filter((v) => v.status === "accepted").length;
 
+  const pusatCompletableNames = documents.filter((d) => d.mayPusatComplete).map((d) => d.name);
+
   return (
     <div className="rounded-xl border border-white/8 bg-white/2 p-6">
       <div className="flex items-center justify-between mb-4">
@@ -1403,7 +1406,9 @@ export function ClaimChecklistSection({
           {campaignStatus === "claim_submitted"
             ? "Checklist terkunci — hanya item yang diminta revisi finance yang bisa diupload ulang."
             : campaignStatus === "pusat_review"
-              ? "Checklist terkunci — klaim sedang menunggu Pusat."
+              ? pusatCompletableNames.length > 0
+                ? `Dokumen cabang terkunci. Anda dapat melengkapi ${pusatCompletableNames.join(" dan ")}.`
+                : "Checklist terkunci — klaim sedang menunggu Pusat."
               : "Checklist tidak dapat diubah saat SKP berstatus ini."}
         </p>
       )}
@@ -1444,16 +1449,22 @@ export function ClaimChecklistSection({
             mayUploadLocked &&
             (isDistributor || isAdminActor) &&
             specialDocumentWindowError(campaignStatus, doc.verification?.status ?? null) === null;
+          // Aktivitas Klaim Fase 9: petugas Pusat melengkapi dokumen cabang
+          // ini, juga di SKP yang selebihnya hanya bisa ia lihat.
+          const pusatCompletionActive =
+            !!doc.mayPusatComplete &&
+            pusatCompletionOpen(campaignStatus, doc.verification?.status ?? null);
           const revisionOpen =
             canReupload ||
-            (lockedRowActive &&
+            ((lockedRowActive || pusatCompletionActive) &&
               campaignStatus === "claim_submitted" &&
               doc.verification?.status === "revision_requested");
           const canUpload = locked
             ? lockedRowActive || canReupload
-            : (canActAsDistributor && isEditable) || canReupload;
+            : (canActAsDistributor && isEditable) || canReupload || pusatCompletionActive;
           const canDeleteFile = (f: ClaimDocument["files"][number]) =>
-            (canActAsDistributor && isEditable && f.uploadedBy === userId) ||
+            (((canActAsDistributor && isEditable) || pusatCompletionActive) &&
+              f.uploadedBy === userId) ||
             (lockedRowActive && (!!special?.canDeleteAny || f.uploadedBy === userId));
           // Fase 5: bagi Finance/admin, item terkunci yang belum ada filenya
           // "Menunggu dari Pusat" — bukan keterlambatan cabang — dan belum
@@ -4026,6 +4037,9 @@ export function CampaignDetailClient({
       locked: !!d.specialUpload?.locked,
     }))
   );
+  const pusatCompletableNames = claimDocuments
+    .filter((d) => d.mayPusatComplete)
+    .map((d) => d.name);
   const sendToPusatMissingDocs = nextCycleMissingDocs ?? missingDocuments.cabang;
   // Dokumen opsional yang belum ada filenya: pengingat di dialog Teruskan ke
   // Finance dan Submit Klaim, tidak menahan.
@@ -4536,6 +4550,8 @@ export function CampaignDetailClient({
             <p className="text-xs text-amber-300/80 mt-0.5">
               Hanya pemegang klaim yang dapat membatalkan, mengubah nominal, atau mengupload
               dokumen revisi. Anda tetap dapat melihat status, dokumen, dan catatan revisi Finance.
+              {pusatCompletableNames.length > 0 &&
+                ` Sebagai petugas Pusat Anda juga dapat memperbaiki ${pusatCompletableNames.join(" dan ")} saat Finance memintanya direvisi.`}{" "}
               Hubungi admin Marmot jika pemegang klaim perlu dialihkan.
             </p>
           </div>
@@ -4573,7 +4589,11 @@ export function CampaignDetailClient({
                     missingDocuments.pusat.length > 0
                       ? `Unggah ${missingDocuments.pusat.join(", ")} di checklist dokumen di bawah, lalu isi`
                       : "Dokumen Pusat yang wajib sudah lengkap. Isi"
-                  } invoice dan teruskan ke Finance. Dokumen cabang terkunci selama klaim di tahap Pusat.`
+                  } invoice dan teruskan ke Finance. ${
+                    pusatCompletableNames.length > 0
+                      ? `Dokumen cabang terkunci, kecuali ${pusatCompletableNames.join(" dan ")} yang boleh Anda lengkapi.`
+                      : "Dokumen cabang terkunci selama klaim di tahap Pusat."
+                  }`
                 : isAdminOrSuperadmin
                   ? "Klaim sedang di Pusat distributor dan belum sampai ke Finance. Sebagai admin Anda dapat meneruskan, mengembalikan, atau menariknya atas nama Pusat / cabang."
                 : canWithdrawFromPusat

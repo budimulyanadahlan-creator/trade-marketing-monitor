@@ -12,10 +12,15 @@ vi.mock("@/lib/claim-document-uploaders-data", () => ({
   fetchAppointedUploadersByDocType: vi.fn(),
 }));
 
+vi.mock("@/lib/claim-flow-route-data", () => ({
+  fetchMayPusatComplete: vi.fn(),
+}));
+
 import { DELETE, POST } from "./route";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { syncChecklistAfterFileDelete } from "@/lib/claim-checklist-sync";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { fetchMayPusatComplete } from "@/lib/claim-flow-route-data";
 import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 
 function makeSelectChain(result: { data: unknown }) {
@@ -79,6 +84,7 @@ function makeRequest(fileId: string | null) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(fetchMayPusatComplete).mockResolvedValue(false);
 });
 
 describe("POST /api/upload", () => {
@@ -464,5 +470,51 @@ describe("DELETE /api/upload — Menunggu Pusat (Alur Klaim via Pusat Fase 2)", 
     const res = await DELETE(makeRequest("file-1"));
 
     expect(res.status).toBe(200);
+  });
+});
+
+describe("DELETE /api/upload — dokumen yang boleh dilengkapi Pusat (Aktivitas Klaim Fase 9)", () => {
+  // "dist-1" = petugas Pusat; klaim dikirim akun cabang ("cabang-1").
+  const ownFile = {
+    file_url: "path/to/recap.pdf",
+    uploaded_by: "dist-1",
+    campaign_id: "camp-1",
+    document_type_id: "doc-1",
+  };
+  const skp = { status: "pusat_review", distributor_id: "company-a", claim_submitted_by: "cabang-1" };
+  const diajukan = { ...skp, status: "claim_submitted" };
+  const item = (status: string) => ({ verificationItem: { id: "item-1", status } });
+
+  beforeEach(() => {
+    vi.mocked(fetchMayPusatComplete).mockResolvedValue(true);
+  });
+
+  it("petugas Pusat menghapus filenya sendiri selama Menunggu Pusat; checklist disinkronkan", async () => {
+    const { supabase, storageRemove } = setupMocks(ownFile, skp);
+
+    expect((await DELETE(makeRequest("file-1"))).status).toBe(200);
+    expect(storageRemove).toHaveBeenCalled();
+    expect(syncChecklistAfterFileDelete).toHaveBeenCalledWith(supabase, expect.anything());
+  });
+
+  it("tidak bisa menghapus file cabang", async () => {
+    const { storageRemove } = setupMocks({ ...ownFile, uploaded_by: "cabang-1" }, skp);
+
+    const res = await DELETE(makeRequest("file-1"));
+
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/pengunggah/i);
+    expect(storageRemove).not.toHaveBeenCalled();
+  });
+
+  it("di Finance hanya selama item diminta revisi", async () => {
+    setupMocks(ownFile, diajukan, item("revision_requested"));
+    expect((await DELETE(makeRequest("file-1"))).status).toBe(200);
+
+    for (const status of ["pending", "accepted"]) {
+      const { storageRemove } = setupMocks(ownFile, diajukan, item(status));
+      expect((await DELETE(makeRequest("file-1"))).status).toBe(403);
+      expect(storageRemove).not.toHaveBeenCalled();
+    }
   });
 });

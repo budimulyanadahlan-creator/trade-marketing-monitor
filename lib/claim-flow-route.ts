@@ -681,6 +681,44 @@ export function pusatReviewBranchLockError(status: string | null | undefined): s
 }
 
 // ============================================================
+// Dokumen cabang yang boleh dilengkapi Pusat (Aktivitas Klaim Fase 9)
+//
+// Jenis dokumen bertanda `pusat_can_complete` (SKP Number, Recap) tetap tugas
+// cabang, tetapi petugas Pusat efektif SKP itu boleh menambah file selama
+// Menunggu Pusat, dan saat Finance meminta revisi atas item itu. Ini hak
+// TAMBAHAN: aturan cabang tidak berubah. Dokumen terkunci memakai aturan
+// pengunggah khusus. Padanan RLS: claim_document_pusat_completion_open
+// (migrasi 110).
+// ============================================================
+
+/** Akun ini boleh melengkapi dokumen itu; jendela statusnya diperiksa terpisah. */
+export function mayPusatCompleteDocument(input: {
+  actorId: string;
+  /** Petugas Pusat efektif SKP ini (pusatOfficerIds). */
+  officerIds: string[];
+  /** claim_document_types.pusat_can_complete */
+  pusatCanComplete: boolean;
+  /** Dokumen punya pengunggah khusus efektif pada SKP ini. */
+  locked: boolean;
+}): boolean {
+  return input.pusatCanComplete && !input.locked && input.officerIds.includes(input.actorId);
+}
+
+/**
+ * Jendela status petugas Pusat untuk menambah file dan menghapus file
+ * unggahannya sendiri. `itemStatus` = status item verifikasi dokumen itu.
+ */
+export function pusatCompletionOpen(
+  campaignStatus: string | null | undefined,
+  itemStatus: string | null | undefined
+): boolean {
+  return (
+    campaignStatus === "pusat_review" ||
+    (campaignStatus === "claim_submitted" && itemStatus === "revision_requested")
+  );
+}
+
+// ============================================================
 // Daftar kerja "Menunggu Pusat" (menggantikan "Menunggu Surat Pengantar")
 //
 // 1 = item dokumen terkunci diminta revisi Finance (klaim sudah di Finance)

@@ -18,12 +18,17 @@ vi.mock("@/lib/claim-document-uploaders-data", () => ({
   fetchAppointedUploadersByDocType: vi.fn(),
 }));
 
+vi.mock("@/lib/claim-flow-route-data", () => ({
+  fetchMayPusatComplete: vi.fn(),
+}));
+
 import { POST } from "./route";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
 import { compressImageIfNeeded } from "@/lib/image-compress";
 import { markChecklistFulfilled } from "@/lib/claim-checklist-sync";
 import { resetClaimItemToPending } from "@/lib/claim-item-verifications";
 import { fetchAppointedUploadersByDocType } from "@/lib/claim-document-uploaders-data";
+import { fetchMayPusatComplete } from "@/lib/claim-flow-route-data";
 import { CLAIM_FLOW_MESSAGES } from "@/lib/claim-flow-route";
 import { SPECIAL_UPLOADER_MESSAGES } from "@/lib/claim-document-uploaders";
 import { DISTRIBUTOR_GUARD_MESSAGES } from "@/lib/distributor-campaign-guard";
@@ -180,6 +185,7 @@ function makeRequest(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(fetchMayPusatComplete).mockResolvedValue(false);
 });
 
 describe("POST /api/upload/claim-document", () => {
@@ -825,5 +831,101 @@ describe("POST /api/upload/claim-document — Menunggu Pusat (Alur Klaim via Pus
     expect(res.status).toBe(200);
     expect(filesInsertChain.insert).toHaveBeenCalled();
     expect(resetClaimItemToPending).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/upload/claim-document — dokumen yang boleh dilengkapi Pusat (Aktivitas Klaim Fase 9)", () => {
+  // "dist-1" = petugas Pusat; klaim dikirim akun cabang ("cabang-1").
+  const skp = {
+    id: "camp-1",
+    status: "pusat_review",
+    distributor_id: "company-a",
+    claim_submitted_by: "cabang-1",
+  };
+  const diajukan = { ...skp, status: "claim_submitted" };
+  const skpAnak = {
+    ...skp,
+    distributor_id: "anak",
+    distributor: { parent_distributor_id: "company-a" },
+  };
+
+  beforeEach(() => {
+    vi.mocked(fetchMayPusatComplete).mockResolvedValue(true);
+  });
+
+  it("petugas Pusat menambah file selama Menunggu Pusat, atas namanya sendiri", async () => {
+    const { supabase, adminClient, filesInsertChain } = setupMocks({ campaign: skp });
+
+    const res = await POST(makeRequest());
+
+    expect(res.status).toBe(200);
+    expect(filesInsertChain.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ uploaded_by: "dist-1", document_type_id: "doc-1" })
+    );
+    expect(markChecklistFulfilled).toHaveBeenCalledWith(supabase, expect.anything());
+    expect(resetClaimItemToPending).not.toHaveBeenCalled();
+    expect(fetchMayPusatComplete).toHaveBeenCalledWith(adminClient, {
+      actorId: "dist-1",
+      documentTypeId: "doc-1",
+      campaign: { distributor_id: "company-a", distributor_parent_id: null },
+    });
+  });
+
+  it("menjangkau SKP anak perusahaan yang hanya bisa ia lihat", async () => {
+    setupMocks({ campaign: skpAnak });
+    expect((await POST(makeRequest())).status).toBe(200);
+  });
+
+  it("akun Pusat lain tetap ditolak", async () => {
+    vi.mocked(fetchMayPusatComplete).mockResolvedValue(false);
+
+    setupMocks({ campaign: skp });
+    const own = await POST(makeRequest());
+    expect(own.status).toBe(400);
+    expect((await own.json()).error).toBe(CLAIM_FLOW_MESSAGES.branchLocked);
+
+    setupMocks({ campaign: skpAnak });
+    const child = await POST(makeRequest());
+    expect(child.status).toBe(403);
+    expect((await child.json()).error).toBe(DISTRIBUTOR_GUARD_MESSAGES.parentViewOnly);
+  });
+
+  it("saat revisi diminta, petugas Pusat (bukan pemegang klaim) memperbaiki dan item kembali menunggu", async () => {
+    for (const campaign of [diajukan, { ...skpAnak, status: "claim_submitted" }]) {
+      vi.mocked(resetClaimItemToPending).mockClear();
+      setupMocks({ campaign });
+
+      expect((await POST(makeRequest())).status).toBe(200);
+      expect(resetClaimItemToPending).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("ditolak di Finance bila item tidak sedang diminta revisi", async () => {
+    for (const status of ["pending", "accepted"]) {
+      const { storageUpload } = setupMocks({
+        campaign: diajukan,
+        verificationItem: { id: "item-1", status },
+      });
+      expect((await POST(makeRequest())).status).toBe(400);
+      expect(storageUpload).not.toHaveBeenCalled();
+    }
+  });
+
+  it("tidak membuka SKP anak perusahaan sebelum klaim dikirim atau setelah disetujui Finance", async () => {
+    for (const status of ["approved", "ongoing", "claim_verified", "paid"]) {
+      const { storageUpload } = setupMocks({ campaign: { ...skpAnak, status } });
+      expect((await POST(makeRequest())).status).toBe(403);
+      expect(storageUpload).not.toHaveBeenCalled();
+    }
+  });
+
+  it("dokumen terkunci untuk akun lain tidak terbuka lewat tanda ini", async () => {
+    setupMocks({
+      campaign: skp,
+      appointed: [{ id: "akun-lain", role: "distributor", is_active: true, distributor_id: "company-a" }],
+    });
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe(SPECIAL_UPLOADER_MESSAGES.uploadedByPusat);
   });
 });

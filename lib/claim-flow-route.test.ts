@@ -15,6 +15,8 @@ import {
   isPusatRouteClaim,
   todayInJakarta,
   pullBackToPusatError,
+  mayPusatCompleteDocument,
+  pusatCompletionOpen,
   pusatOfficerIds,
   pusatReviewBranchLockError,
   pusatRouteOutcomeRecipientIds,
@@ -1312,5 +1314,55 @@ describe("Klaim Diajukan lama setelah rilis (Fase 10)", () => {
         accessError: null,
       })
     ).toBeNull();
+  });
+});
+
+// ============================================================
+// Aktivitas Klaim Fase 9: dokumen cabang yang boleh dilengkapi Pusat
+// ============================================================
+
+describe("mayPusatCompleteDocument", () => {
+  const base = {
+    actorId: "meriana",
+    officerIds: ["meriana"],
+    pusatCanComplete: true,
+    locked: false,
+  };
+
+  it("petugas Pusat efektif, dokumen bertanda", () => {
+    expect(mayPusatCompleteDocument(base)).toBe(true);
+  });
+
+  it("akun Pusat lain tidak bisa", () => {
+    expect(mayPusatCompleteDocument({ ...base, actorId: "pusat-lain" })).toBe(false);
+  });
+
+  it("tidak meluas ke dokumen cabang tanpa tanda", () => {
+    expect(mayPusatCompleteDocument({ ...base, pusatCanComplete: false })).toBe(false);
+  });
+
+  it("dokumen terkunci memakai aturan pengunggah khusus", () => {
+    expect(mayPusatCompleteDocument({ ...base, locked: true })).toBe(false);
+  });
+});
+
+describe("pusatCompletionOpen", () => {
+  it("terbuka selama Menunggu Pusat", () => {
+    expect(pusatCompletionOpen("pusat_review", null)).toBe(true);
+    // Sisa keputusan Finance sebelum klaim ditarik ke Pusat tidak menahan.
+    expect(pusatCompletionOpen("pusat_review", "accepted")).toBe(true);
+  });
+
+  it("di Finance hanya terbuka saat item diminta revisi", () => {
+    expect(pusatCompletionOpen("claim_submitted", "revision_requested")).toBe(true);
+    for (const status of ["pending", "accepted", null]) {
+      expect(pusatCompletionOpen("claim_submitted", status)).toBe(false);
+    }
+  });
+
+  it("tertutup di status lain", () => {
+    for (const status of ["approved", "ongoing", "claim_verified", "ready_to_pay", "paid", "completed", "cancelled"]) {
+      expect(pusatCompletionOpen(status, "revision_requested")).toBe(false);
+    }
   });
 });
